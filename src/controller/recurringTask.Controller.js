@@ -24,6 +24,7 @@ const getRecurringTasks = async (req, res) => {
             .populate('createdBy', 'name email avatar')
             .populate('department', 'departmentName')
             .populate('subtasks.assignee', 'name email')
+            .populate('subtasks.assignees', 'name email avatar')
             .sort({ createdAt: -1 });
 
         res.status(200).json({
@@ -44,7 +45,8 @@ const getRecurringTaskById = async (req, res) => {
             .populate('collaborators', 'name email avatar')
             .populate('createdBy', 'name email avatar')
             .populate('department', 'departmentName')
-            .populate('subtasks.assignee', 'name email');
+            .populate('subtasks.assignee', 'name email')
+            .populate('subtasks.assignees', 'name email avatar');
 
         if (!recurringTask) {
             return res.status(404).json({ success: false, message: 'Không tìm thấy mẫu công việc định kỳ' });
@@ -115,7 +117,17 @@ const createRecurringTask = async (req, res) => {
 
         const assignees = parseJSON(req.body.assignees, []);
         const collaborators = parseJSON(req.body.collaborators, []);
-        const subtasks = parseJSON(req.body.subtasks, []);
+        const rawSubtasks = parseJSON(req.body.subtasks, []);
+        const subtasks = (Array.isArray(rawSubtasks) ? rawSubtasks : []).map(st => {
+            const subAssignees = Array.isArray(st.assignees) && st.assignees.length > 0
+                ? st.assignees.map(a => a?._id || a).filter(Boolean)
+                : (st.assignee ? [st.assignee?._id || st.assignee] : []);
+            return {
+                title: st.title ? st.title.trim() : '',
+                assignee: subAssignees[0] || undefined,
+                assignees: subAssignees,
+            };
+        }).filter(st => st.title);
         const repeatDaysOfWeek = parseJSON(req.body.repeatDaysOfWeek, [1]);
         const repeatQuarters = parseJSON(req.body.repeatQuarters, [1, 2, 3, 4]);
         const times = parseJSON(req.body.times, ['08:00', '17:00']);
@@ -192,7 +204,9 @@ const createRecurringTask = async (req, res) => {
         const populated = await RecurringTask.findById(newRecTask._id)
             .populate('assignees', 'name email avatar')
             .populate('collaborators', 'name email avatar')
-            .populate('createdBy', 'name email avatar');
+            .populate('createdBy', 'name email avatar')
+            .populate('subtasks.assignee', 'name email')
+            .populate('subtasks.assignees', 'name email avatar');
 
         res.status(201).json({
             success: true,
@@ -229,7 +243,19 @@ const updateRecurringTask = async (req, res) => {
 
         if (req.body.assignees !== undefined) recTask.assignees = parseJSON(req.body.assignees, []);
         if (req.body.collaborators !== undefined) recTask.collaborators = parseJSON(req.body.collaborators, []);
-        if (req.body.subtasks !== undefined) recTask.subtasks = parseJSON(req.body.subtasks, []);
+        if (req.body.subtasks !== undefined) {
+            const rawSubtasks = parseJSON(req.body.subtasks, []);
+            recTask.subtasks = (Array.isArray(rawSubtasks) ? rawSubtasks : []).map(st => {
+                const subAssignees = Array.isArray(st.assignees) && st.assignees.length > 0
+                    ? st.assignees.map(a => a?._id || a).filter(Boolean)
+                    : (st.assignee ? [st.assignee?._id || st.assignee] : []);
+                return {
+                    title: st.title ? st.title.trim() : '',
+                    assignee: subAssignees[0] || undefined,
+                    assignees: subAssignees,
+                };
+            }).filter(st => st.title);
+        }
         if (req.body.repeatDaysOfWeek !== undefined) recTask.repeatDaysOfWeek = parseJSON(req.body.repeatDaysOfWeek, [1]);
         if (req.body.repeatQuarters !== undefined) recTask.repeatQuarters = parseJSON(req.body.repeatQuarters, [1, 2, 3, 4]);
         if (req.body.times !== undefined) recTask.times = parseJSON(req.body.times, ['08:00', '17:00']);
@@ -282,7 +308,9 @@ const updateRecurringTask = async (req, res) => {
             .populate('assignees', 'name email avatar')
             .populate('collaborators', 'name email avatar')
             .populate('createdBy', 'name email avatar')
-            .populate('department', 'departmentName');
+            .populate('department', 'departmentName')
+            .populate('subtasks.assignee', 'name email')
+            .populate('subtasks.assignees', 'name email avatar');
 
         res.status(200).json({
             success: true,

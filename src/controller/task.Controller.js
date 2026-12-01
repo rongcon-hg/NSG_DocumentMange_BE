@@ -98,6 +98,93 @@ async function getOrCreateMonthFolder(drive) {
   return createResponse.data.id;
 }
 
+// Lấy danh sách ID người thực hiện của 1 công việc con (tương thích cả field cũ `assignee` và mới `assignees`)
+function getSubtaskAssigneeIds(subtask) {
+    const idSet = new Set();
+    if (!subtask) return [];
+    if (Array.isArray(subtask.assignees)) {
+        subtask.assignees.forEach(a => {
+            if (a) idSet.add((a._id || a).toString());
+        });
+    }
+    if (subtask.assignee) {
+        idSet.add((subtask.assignee._id || subtask.assignee).toString());
+    }
+    return Array.from(idSet);
+}
+
+// Helper chuẩn hóa populate đầy đủ thông tin Task & Subtasks
+function populateTaskFields(query) {
+    return query
+        .populate("assignees", "name email emailNotifications")
+        .populate("collaborators", "name email emailNotifications")
+        .populate("createdBy", "name email emailNotifications")
+        .populate("history.user", "name email")
+        .populate("evaluation.evaluatedBy", "name email")
+        .populate("relatedDocument", "docCode docNum shortDescription title files docVariant sentBy")
+        .populate("subtasks.assignee", "name email")
+        .populate("subtasks.assignees", "name email avatar")
+        .populate("subtasks.assigneeStatuses.user", "name email avatar")
+        .populate("subtasks.createdBy", "name email")
+        .populate("subtasks.history.user", "name email")
+        .populate("assigneeStatuses.user", "name email avatar");
+}
+
+// Chuẩn hóa 1 subtask khi khởi tạo hoặc đồng bộ dữ liệu nhiều người thực hiện
+function normalizeSubtaskItem(s, creatorId = null, existingSub = null) {
+    const subAssigneeIds = getSubtaskAssigneeIds(s);
+    const now = new Date();
+    const existingStatuses = Array.isArray(s.assigneeStatuses)
+        ? s.assigneeStatuses
+        : (Array.isArray(existingSub?.assigneeStatuses) ? existingSub.assigneeStatuses : []);
+
+    let normalizedStatuses = subAssigneeIds.map(uid => {
+        const found = existingStatuses.find(item => (item.user?._id || item.user || '').toString() === uid);
+        const stVal = found?.status || (s.status === 'DONE' ? 'DONE' : 'TODO');
+        return {
+            user: uid,
+            status: stVal,
+            resultReport: found?.resultReport !== undefined ? String(found.resultReport) : '',
+            completedAt: stVal === 'DONE' ? (found?.completedAt || now) : null,
+            updatedAt: found?.updatedAt || now
+        };
+    });
+
+    let effectiveStatus = s.status || existingSub?.status || 'TODO';
+    if (subAssigneeIds.length > 1) {
+        const allDone = normalizedStatuses.length > 0 && normalizedStatuses.every(st => st.status === 'DONE');
+        const allTodo = normalizedStatuses.length > 0 && normalizedStatuses.every(st => st.status === 'TODO');
+        effectiveStatus = allDone ? 'DONE' : (allTodo ? 'TODO' : 'IN_PROGRESS');
+    } else if (subAssigneeIds.length === 1) {
+        if (s.status !== undefined) {
+            normalizedStatuses[0].status = s.status;
+            normalizedStatuses[0].completedAt = s.status === 'DONE' ? (normalizedStatuses[0].completedAt || now) : null;
+        } else {
+            effectiveStatus = normalizedStatuses[0].status;
+        }
+    }
+
+    const baseHistory = Array.isArray(s.history)
+        ? s.history
+        : (Array.isArray(existingSub?.history) ? existingSub.history : []);
+
+    return {
+        ...(s._id ? { _id: s._id } : (existingSub?._id ? { _id: existingSub._id } : {})),
+        title: s.title ? s.title.trim() : (existingSub?.title || ""),
+        assignee: subAssigneeIds[0] || null,
+        assignees: subAssigneeIds,
+        assigneeStatuses: normalizedStatuses,
+        startDate: s.startDate ? new Date(s.startDate) : (existingSub?.startDate || null),
+        endDate: s.endDate ? new Date(s.endDate) : (existingSub?.endDate || null),
+        status: effectiveStatus,
+        completedAt: effectiveStatus === 'DONE' ? (s.completedAt || existingSub?.completedAt || now) : null,
+        createdBy: existingSub?.createdBy || s.createdBy || creatorId,
+        createdAt: existingSub?.createdAt || s.createdAt || now,
+        history: baseHistory,
+        ...(existingSub?.evaluation ? { evaluation: existingSub.evaluation } : (s.evaluation ? { evaluation: s.evaluation } : {}))
+    };
+}
+
 // Tự động đồng bộ người thực hiện công việc con vào danh sách người phối hợp (collaborators)
 function syncCollaboratorsWithSubtasks(assignees = [], collaborators = [], subtasks = []) {
     const assigneeIds = new Set((assignees || []).map(a => (a._id || a).toString()));
@@ -106,13 +193,13 @@ function syncCollaboratorsWithSubtasks(assignees = [], collaborators = [], subta
 
     if (Array.isArray(subtasks)) {
         subtasks.forEach(s => {
-            if (s && s.assignee) {
-                const subAssigneeId = (s.assignee._id || s.assignee).toString();
+            const subIds = getSubtaskAssigneeIds(s);
+            subIds.forEach(subAssigneeId => {
                 if (!assigneeIds.has(subAssigneeId) && !collabIds.has(subAssigneeId)) {
-                    newCollaborators.push(s.assignee._id || s.assignee);
+                    newCollaborators.push(subAssigneeId);
                     collabIds.add(subAssigneeId);
                 }
-            }
+            });
         });
     }
     return newCollaborators;
@@ -257,15 +344,20 @@ const createTask = async (req, res) => {
         if (req.body.subtasks) {
             const parsedSubtasks = parseJSON(req.body.subtasks);
             if (Array.isArray(parsedSubtasks)) {
-                subtasks = parsedSubtasks.map(s => ({
-                    title: s.title ? s.title.trim() : "",
-                    assignee: s.assignee || null,
-                    startDate: s.startDate ? new Date(s.startDate) : null,
-                    endDate: s.endDate ? new Date(s.endDate) : null,
-                    status: s.status || "TODO",
-                    createdBy: createdBy,
-                    createdAt: new Date()
-                })).filter(s => s.title);
+                subtasks = parsedSubtasks
+                    .map(s => {
+                        const normalized = normalizeSubtaskItem(s, createdBy);
+                        if (normalized.title && (!normalized.history || normalized.history.length === 0)) {
+                            normalized.history = [{
+                                action: 'Tạo việc con',
+                                user: createdBy,
+                                details: `Khởi tạo công việc con "${normalized.title}"`,
+                                timestamp: new Date()
+                            }];
+                        }
+                        return normalized;
+                    })
+                    .filter(s => s.title);
             }
         }
 
@@ -399,15 +491,7 @@ const createTask = async (req, res) => {
             console.error("Lỗi gửi email/thông báo tạo task:", emailErr);
         }
 
-        const fullPopulatedTask = await Task.findById(newTask._id)
-            .populate("assignees", "name email emailNotifications")
-            .populate("collaborators", "name email emailNotifications")
-            .populate("createdBy", "name email")
-            .populate("history.user", "name email")
-            .populate("relatedDocument", "docCode docNum shortDescription title files docVariant sentBy")
-            .populate("subtasks.assignee", "name email")
-            .populate("subtasks.createdBy", "name email")
-            .populate("assigneeStatuses.user", "name email avatar");
+        const fullPopulatedTask = await populateTaskFields(Task.findById(newTask._id));
 
         res.status(201).json({ success: true, message: "Task created successfully", data: fullPopulatedTask || newTask });
     } catch (error) {
@@ -499,7 +583,8 @@ const getTasks = async (req, res) => {
                         { createdBy: effectiveUserId },
                         { assignees: effectiveUserId },
                         { collaborators: effectiveUserId },
-                        { "subtasks.assignee": effectiveUserId }
+                        { "subtasks.assignee": effectiveUserId },
+                        { "subtasks.assignees": effectiveUserId }
                     ]
                 };
             }
@@ -520,7 +605,8 @@ const getTasks = async (req, res) => {
                         { createdBy: { $in: deptUserIds } },
                         { assignees: { $in: deptUserIds } },
                         { collaborators: { $in: deptUserIds } },
-                        { "subtasks.assignee": { $in: deptUserIds } }
+                        { "subtasks.assignee": { $in: deptUserIds } },
+                        { "subtasks.assignees": { $in: deptUserIds } }
                     ]
                 };
             }
@@ -537,7 +623,8 @@ const getTasks = async (req, res) => {
                         { createdBy: effectiveUserId },
                         { assignees: effectiveUserId },
                         { collaborators: effectiveUserId },
-                        { "subtasks.assignee": effectiveUserId }
+                        { "subtasks.assignee": effectiveUserId },
+                        { "subtasks.assignees": effectiveUserId }
                     ]
                 };
             }
@@ -557,16 +644,7 @@ const getTasks = async (req, res) => {
             }
         }
 
-        const tasks = await Task.find(filter)
-            .populate("assignees", "name email")
-            .populate("collaborators", "name email")
-            .populate("createdBy", "name email")
-            .populate("history.user", "name email")
-            .populate("evaluation.evaluatedBy", "name email")
-            .populate("relatedDocument", "docCode docNum shortDescription title files docVariant sentBy")
-            .populate("subtasks.assignee", "name email")
-            .populate("subtasks.createdBy", "name email")
-            .populate("assigneeStatuses.user", "name email avatar")
+        const tasks = await populateTaskFields(Task.find(filter))
             .sort({ updatedAt: -1, completedAt: -1, startDate: -1 });
 
         res.status(200).json({ success: true, data: tasks });
@@ -767,6 +845,7 @@ const updateTask = async (req, res) => {
         let currentAssigneeStatuses = Array.isArray(existingTask.assigneeStatuses) ? [...existingTask.assigneeStatuses.map(s => ({
             user: (s.user?._id || s.user).toString(),
             status: s.status || "TODO",
+            resultReport: s.resultReport || "",
             completedAt: s.completedAt,
             updatedAt: s.updatedAt
         }))] : [];
@@ -813,33 +892,53 @@ const updateTask = async (req, res) => {
 
         if (reqMyStatus && isAssignee) {
             const myEntry = currentAssigneeStatuses.find(s => s.user === updater.toString());
-            if (myEntry && myEntry.status !== reqMyStatus) {
+            const reqMyResultReport = req.body.myResultReport !== undefined ? String(req.body.myResultReport).trim() : undefined;
+            if (myEntry && (myEntry.status !== reqMyStatus || (reqMyResultReport !== undefined && reqMyResultReport !== (myEntry.resultReport || '')))) {
+                const statusChangedSelf = myEntry.status !== reqMyStatus;
                 myEntry.status = reqMyStatus;
                 myEntry.updatedAt = new Date();
-                if (reqMyStatus === 'DONE') myEntry.completedAt = new Date();
+                if (reqMyResultReport !== undefined) myEntry.resultReport = reqMyResultReport;
+                if (reqMyStatus === 'DONE') myEntry.completedAt = myEntry.completedAt || new Date();
                 else myEntry.completedAt = null;
                 myStatusUpdated = true;
                 const statusLabels = { 'TODO': 'Chưa làm', 'IN_PROGRESS': 'Đang làm', 'DONE': 'Hoàn thành' };
-                changes.push(`Cá nhân cập nhật tiến độ phần việc sang "${statusLabels[reqMyStatus] || reqMyStatus}"`);
+                const reportSuffix = reqMyResultReport ? ` (Báo cáo kết quả: "${reqMyResultReport}")` : '';
+                if (statusChangedSelf) {
+                    changes.push(`Cá nhân cập nhật tiến độ phần việc sang "${statusLabels[reqMyStatus] || reqMyStatus}"${reportSuffix}`);
+                } else {
+                    changes.push(`Cá nhân cập nhật báo cáo kết quả phần việc: "${reqMyResultReport}"`);
+                }
             }
         } else if (Array.isArray(reqAssigneeStatuses)) {
             const statusLabels = { 'TODO': 'Chưa làm', 'IN_PROGRESS': 'Đang làm', 'DONE': 'Hoàn thành' };
             for (const r of reqAssigneeStatuses) {
                 const rUserId = (r.user?._id || r.user || '').toString();
                 const target = currentAssigneeStatuses.find(s => s.user === rUserId);
-                if (target && target.status !== r.status) {
+                const newReport = r.resultReport !== undefined ? String(r.resultReport).trim() : undefined;
+                const statusDiff = target && target.status !== r.status;
+                const reportDiff = target && newReport !== undefined && newReport !== (target.resultReport || '');
+                if (target && (statusDiff || reportDiff)) {
                     const hasPerm = await canUpdateTargetAssignee(rUserId);
                     if (hasPerm) {
-                        target.status = r.status;
+                        if (statusDiff) {
+                            target.status = r.status;
+                            if (r.status === 'DONE') target.completedAt = new Date();
+                            else target.completedAt = null;
+                        }
+                        if (newReport !== undefined) {
+                            target.resultReport = newReport;
+                        }
                         target.updatedAt = new Date();
-                        if (r.status === 'DONE') target.completedAt = new Date();
-                        else target.completedAt = null;
                         myStatusUpdated = true;
 
                         // Tìm tên người thực hiện để ghi log lịch sử rõ ràng
                         const targetUserObj = await User.findById(rUserId).select("name").lean();
                         const targetName = targetUserObj?.name || 'Thành viên';
-                        changes.push(`Cập nhật tiến độ của ${targetName} sang "${statusLabels[r.status] || r.status}"`);
+                        if (statusDiff) {
+                            changes.push(`Cập nhật tiến độ của ${targetName} sang "${statusLabels[r.status] || r.status}"${newReport ? ` (Báo cáo: "${newReport}")` : ''}`);
+                        } else {
+                            changes.push(`Cập nhật báo cáo kết quả của ${targetName}: "${newReport}"`);
+                        }
                     }
                 }
             }
@@ -923,6 +1022,83 @@ const updateTask = async (req, res) => {
 
         updates.assigneeStatuses = currentAssigneeStatuses;
 
+        // Chuẩn hóa & ghi nhận lịch sử chi tiết thay đổi công việc con (trước khi kiểm tra trạng thái DONE của việc lớn)
+        if (updates.subtasks && Array.isArray(updates.subtasks)) {
+            const oldSubs = Array.isArray(existingTask.subtasks) ? existingTask.subtasks : [];
+            if (existingTask.status === 'DONE' && updates.subtasks.length > oldSubs.length) {
+                return res.status(400).json({
+                    success: false,
+                    message: "Công việc đã hoàn thành, không thể thêm công việc con mới."
+                });
+            }
+
+            const statusLabels = { 'TODO': 'Chưa làm', 'IN_PROGRESS': 'Đang làm', 'DONE': 'Hoàn thành' };
+            const allSubUserIds = new Set();
+            updates.subtasks.forEach(s => getSubtaskAssigneeIds(s).forEach(uid => allSubUserIds.add(uid)));
+            oldSubs.forEach(s => getSubtaskAssigneeIds(s).forEach(uid => allSubUserIds.add(uid)));
+            const subUsersList = allSubUserIds.size > 0
+                ? await User.find({ _id: { $in: Array.from(allSubUserIds) } }).select("name").lean()
+                : [];
+            const subUserNameMap = new Map(subUsersList.map(u => [u._id.toString(), u.name]));
+
+            const normalizedSubs = [];
+            for (const rawSub of updates.subtasks) {
+                if (!rawSub || !rawSub.title || !String(rawSub.title).trim()) continue;
+                const existingSub = rawSub._id ? existingTask.subtasks.id(rawSub._id) : null;
+                const normSub = normalizeSubtaskItem(rawSub, updater, existingSub);
+
+                if (!existingSub) {
+                    const namesStr = normSub.assignees.map(uid => subUserNameMap.get(uid) || 'Thành viên').join(', ');
+                    const detailMsg = `Thêm công việc con "${normSub.title}"${namesStr ? ` (Giao cho: ${namesStr})` : ''}`;
+                    normSub.history.push({ action: 'Tạo việc con', user: updater, details: detailMsg, timestamp: new Date() });
+                    changes.push(detailMsg);
+                } else {
+                    const subLogDetails = [];
+                    if (normSub.title !== existingSub.title) {
+                        subLogDetails.push(`Đổi tên việc con từ "${existingSub.title}" sang "${normSub.title}"`);
+                    }
+                    const oldAssignees = getSubtaskAssigneeIds(existingSub).sort();
+                    const newAssignees = [...normSub.assignees].sort();
+                    if (JSON.stringify(oldAssignees) !== JSON.stringify(newAssignees)) {
+                        const newNames = newAssignees.map(uid => subUserNameMap.get(uid) || 'Thành viên').join(', ');
+                        subLogDetails.push(`Cập nhật người thực hiện việc con "${normSub.title}": ${newNames || 'Chưa phân công'}`);
+                    }
+                    // Ghi nhận thay đổi tiến độ / báo cáo riêng của từng thành viên trong việc con
+                    normSub.assigneeStatuses.forEach(ns => {
+                        const oldEntry = (existingSub.assigneeStatuses || []).find(os => (os.user?._id || os.user || '').toString() === ns.user);
+                        const oldSt = oldEntry?.status || (existingSub.status === 'DONE' ? 'DONE' : 'TODO');
+                        const oldRep = oldEntry?.resultReport || '';
+                        const uName = subUserNameMap.get(ns.user) || 'Thành viên';
+                        if (oldEntry && oldSt !== ns.status) {
+                            const repPart = ns.resultReport ? ` (Báo cáo: "${ns.resultReport}")` : '';
+                            subLogDetails.push(`Việc con "${normSub.title}": ${uName} chuyển tiến độ sang "${statusLabels[ns.status] || ns.status}"${repPart}`);
+                        } else if (oldEntry && ns.resultReport && ns.resultReport !== oldRep) {
+                            subLogDetails.push(`Việc con "${normSub.title}": ${uName} cập nhật báo cáo kết quả: "${ns.resultReport}"`);
+                        }
+                    });
+                    if (normSub.status !== existingSub.status && subLogDetails.length === 0) {
+                        subLogDetails.push(`Việc con "${normSub.title}": Chuyển trạng thái sang "${statusLabels[normSub.status] || normSub.status}"`);
+                    }
+                    if (subLogDetails.length > 0) {
+                        const joined = subLogDetails.join('; ');
+                        normSub.history.push({ action: 'Cập nhật việc con', user: updater, details: joined, timestamp: new Date() });
+                        changes.push(joined);
+                    }
+                }
+                normalizedSubs.push(normSub);
+            }
+
+            // Kiểm tra việc con bị xóa
+            const newIdsSet = new Set(normalizedSubs.filter(s => s._id).map(s => s._id.toString()));
+            oldSubs.forEach(os => {
+                if (os._id && !newIdsSet.has(os._id.toString())) {
+                    changes.push(`Xóa công việc con: "${os.title}"`);
+                }
+            });
+
+            updates.subtasks = normalizedSubs;
+        }
+
         if (updates.status && updates.status !== existingTask.status) {
             // Ràng buộc khi chuyển sang trạng thái Hoàn thành
             if (updates.status === 'DONE') {
@@ -999,21 +1175,6 @@ const updateTask = async (req, res) => {
                 }
             } else if (existingTask.status === 'DONE') {
                 updates.completedAt = null;
-            }
-        }
-
-        // Thay đổi công việc con
-        if (updates.subtasks && Array.isArray(updates.subtasks)) {
-            const oldLen = (existingTask.subtasks || []).length;
-            const newLen = updates.subtasks.length;
-            if (existingTask.status === 'DONE' && newLen > oldLen) {
-                return res.status(400).json({
-                    success: false,
-                    message: "Công việc đã hoàn thành, không thể thêm công việc con mới."
-                });
-            }
-            if (oldLen !== newLen) {
-                changes.push(`Cập nhật danh sách công việc con (${newLen} việc con)`);
             }
         }
 
@@ -1220,16 +1381,7 @@ const updateTask = async (req, res) => {
         const updaterUser = await User.findById(updater).select("name");
         const updaterName = updaterUser?.name || "Người phụ trách";
 
-        const populatedTask = await Task.findById(updatedTask._id)
-            .populate("assignees", "name email emailNotifications")
-            .populate("collaborators", "name email emailNotifications")
-            .populate("createdBy", "name email emailNotifications")
-            .populate("history.user", "name email")
-            .populate("evaluation.evaluatedBy", "name email")
-            .populate("relatedDocument", "docCode docNum shortDescription title files docVariant sentBy")
-            .populate("subtasks.assignee", "name email")
-            .populate("subtasks.createdBy", "name email")
-            .populate("assigneeStatuses.user", "name email avatar");
+        const populatedTask = await populateTaskFields(Task.findById(updatedTask._id));
 
         try {
             const uniqueUsersMap = new Map();
@@ -1492,15 +1644,7 @@ const evaluateTask = async (req, res) => {
         existingTask.history.push(historyEntry);
         await existingTask.save();
 
-        const populatedTask = await Task.findById(taskId)
-            .populate("assignees", "name email emailNotifications")
-            .populate("collaborators", "name email emailNotifications")
-            .populate("createdBy", "name email emailNotifications")
-            .populate("history.user", "name email")
-            .populate("evaluation.evaluatedBy", "name email")
-            .populate("relatedDocument", "docCode docNum shortDescription title files docVariant sentBy")
-            .populate("subtasks.assignee", "name email")
-            .populate("subtasks.createdBy", "name email");
+        const populatedTask = await populateTaskFields(Task.findById(taskId));
 
         try {
             const uniqueUsersMap = new Map();
@@ -1666,7 +1810,8 @@ const getKpiStats = async (req, res) => {
                     { assignees: { $in: userIds } },
                     { collaborators: { $in: userIds } },
                     { createdBy: { $in: userIds } },
-                    { "subtasks.assignee": { $in: userIds } }
+                    { "subtasks.assignee": { $in: userIds } },
+                    { "subtasks.assignees": { $in: userIds } }
                 ]
             };
             if (taskQuery.$or) {
@@ -1687,6 +1832,8 @@ const getKpiStats = async (req, res) => {
             .populate("createdBy", "name email department")
             .populate("evaluation.evaluatedBy", "name email")
             .populate("subtasks.assignee", "name email department")
+            .populate("subtasks.assignees", "name email department")
+            .populate("subtasks.assigneeStatuses.user", "name email")
             .populate("subtasks.evaluation.evaluatedBy", "name email")
             .populate("history.user", "name email")
             .lean();
@@ -1804,12 +1951,23 @@ const getKpiStats = async (req, res) => {
                     }
                 }
 
+                let subIndivEntry = null;
+                let subEffectiveStatus = userSubtask ? userSubtask.status : null;
+                let subEffectiveCompletedAt = userSubtask ? userSubtask.completedAt : null;
+
                 if (userSubtask) {
-                    const subDone = userSubtask.status === 'DONE';
+                    subIndivEntry = Array.isArray(userSubtask.assigneeStatuses)
+                        ? userSubtask.assigneeStatuses.find(st => (st.user?._id || st.user || '').toString() === uId.toString())
+                        : null;
+                    if (subIndivEntry) {
+                        subEffectiveStatus = subIndivEntry.status || userSubtask.status;
+                        subEffectiveCompletedAt = subIndivEntry.completedAt || (subEffectiveStatus === 'DONE' ? userSubtask.completedAt : null);
+                    }
+                    const subDone = subEffectiveStatus === 'DONE';
                     const subDeadline = userSubtask.endDate ? new Date(userSubtask.endDate) : endOfDayDeadline;
                     subDeadline.setHours(23, 59, 59, 999);
                     const subDeadlineTime = subDeadline.getTime();
-                    const subCompTime = userSubtask.completedAt ? new Date(userSubtask.completedAt).getTime() : subDeadlineTime;
+                    const subCompTime = subEffectiveCompletedAt ? new Date(subEffectiveCompletedAt).getTime() : subDeadlineTime;
 
                     if (subDone) {
                         effectiveIsDone = true;
@@ -1934,7 +2092,7 @@ const getKpiStats = async (req, res) => {
                         isExceeded = Boolean(task.evaluation.isExceeded);
                     } else if (effectiveIsDone && effectiveDaysLate <= 0 && effectiveQualityRate === 100) {
                         const deadlineCheck = userSubtask?.endDate ? new Date(userSubtask.endDate) : endOfDayDeadline;
-                        const compCheck = userSubtask ? (userSubtask.completedAt ? new Date(userSubtask.completedAt) : null) : (userCompletedTime ? new Date(userCompletedTime) : (completedTime ? new Date(completedTime) : null));
+                        const compCheck = userSubtask ? (subEffectiveCompletedAt ? new Date(subEffectiveCompletedAt) : null) : (userCompletedTime ? new Date(userCompletedTime) : (completedTime ? new Date(completedTime) : null));
                         if (compCheck && (compCheck.getTime() < deadlineCheck.getTime() - 1000 * 60 * 60 * 6)) {
                             isExceeded = true;
                         }
@@ -1979,10 +2137,10 @@ const getKpiStats = async (req, res) => {
                     description: task.description || '',
                     role: roleType,
                     priority: task.priority,
-                    status: effectiveIsDone ? 'DONE' : (userCustomStatus || task.status),
+                    status: effectiveIsDone ? 'DONE' : (subEffectiveStatus || userCustomStatus || task.status),
                     startDate: task.startDate,
                     endDate: task.endDate,
-                    completedAt: effectiveIsDone ? (userCompletedTime || task.completedAt || completedTime) : null,
+                    completedAt: effectiveIsDone ? (subEffectiveCompletedAt || userCompletedTime || task.completedAt || completedTime) : null,
                     isOnTime: effectiveIsOnTime,
                     isLate: effectiveIsLate,
                     isOverdue: effectiveIsOverdue,
@@ -2013,9 +2171,10 @@ const getKpiStats = async (req, res) => {
                     subtaskInfo: userSubtask ? {
                         _id: userSubtask._id,
                         title: userSubtask.title,
-                        status: userSubtask.status,
+                        status: subEffectiveStatus || userSubtask.status,
+                        resultReport: subIndivEntry?.resultReport || '',
                         endDate: userSubtask.endDate,
-                        completedAt: userSubtask.completedAt,
+                        completedAt: subEffectiveCompletedAt || userSubtask.completedAt,
                         evaluation: userSubtask.evaluation || null
                     } : null
                 });
@@ -2027,20 +2186,22 @@ const getKpiStats = async (req, res) => {
             if (hasSubtasks) {
                 task.subtasks.forEach(s => {
                     if (s) {
-                        let subAssigneeId = s.assignee ? (s.assignee._id || s.assignee).toString() : null;
+                        let subAssigneeList = getSubtaskAssigneeIds(s);
 
                         // Nếu việc con chưa chỉ định người thực hiện riêng, mặc định thuộc về người chủ trì
-                        if (!subAssigneeId && Array.isArray(task.assignees) && task.assignees.length > 0) {
-                            subAssigneeId = (task.assignees[0]._id || task.assignees[0]).toString();
-                        } else if (!subAssigneeId && task.createdBy) {
-                            subAssigneeId = (task.createdBy._id || task.createdBy).toString();
+                        if (subAssigneeList.length === 0) {
+                            if (Array.isArray(task.assignees) && task.assignees.length > 0) {
+                                subAssigneeList = [(task.assignees[0]._id || task.assignees[0]).toString()];
+                            } else if (task.createdBy) {
+                                subAssigneeList = [(task.createdBy._id || task.createdBy).toString()];
+                            }
                         }
 
-                        if (subAssigneeId) {
+                        subAssigneeList.forEach(subAssigneeId => {
                             usersWithSubtasks.add(subAssigneeId);
                             const isMainAssignee = Array.isArray(task.assignees) && task.assignees.some(a => (a._id || a).toString() === subAssigneeId);
                             accumulateForUser(subAssigneeId, isMainAssignee ? 'assignee' : 'collaborator', s);
-                        }
+                        });
                     }
                 });
             }
@@ -2248,7 +2409,7 @@ const deleteTask = async (req, res) => {
 const addSubtask = async (req, res) => {
     try {
         const { taskId } = req.params;
-        const { title, assignee, startDate, endDate, status } = req.body;
+        const { title, assignee, assignees, startDate, endDate, status } = req.body;
 
         if (!title || !title.trim()) {
             return res.status(400).json({ success: false, message: "Tiêu đề công việc con không được để trống." });
@@ -2264,27 +2425,31 @@ const addSubtask = async (req, res) => {
         }
 
         const updater = req.user ? req.user._id : null;
-        const newSubtask = {
-            title: title.trim(),
-            assignee: assignee || null,
-            startDate: startDate ? new Date(startDate) : null,
-            endDate: endDate ? new Date(endDate) : null,
-            status: status || 'TODO',
-            completedAt: status === 'DONE' ? new Date() : null,
-            createdBy: updater,
-            createdAt: new Date()
-        };
+        const newSubtask = normalizeSubtaskItem(
+            { title: title.trim(), assignee, assignees, startDate, endDate, status: status || 'TODO' },
+            updater
+        );
 
-        let assigneeName = '';
-        if (assignee) {
-            const assignedUser = await User.findById(assignee).select('name');
-            if (assignedUser) assigneeName = ` (Giao cho: ${assignedUser.name})`;
+        let assigneeNamesStr = '';
+        if (newSubtask.assignees.length > 0) {
+            const assignedUsers = await User.find({ _id: { $in: newSubtask.assignees } }).select('name').lean();
+            if (assignedUsers.length > 0) {
+                assigneeNamesStr = ` (Giao cho: ${assignedUsers.map(u => u.name).join(', ')})`;
+            }
         }
+
+        const historyDetail = `Thêm công việc con: "${newSubtask.title}"${assigneeNamesStr}`;
+        newSubtask.history = [{
+            action: 'Thêm việc con',
+            user: updater,
+            details: historyDetail,
+            timestamp: new Date()
+        }];
 
         const historyEntry = {
             action: 'Thêm việc con',
             user: updater,
-            details: `Thêm công việc con: "${title.trim()}"${assigneeName}`,
+            details: historyDetail,
             timestamp: new Date()
         };
 
@@ -2293,15 +2458,36 @@ const addSubtask = async (req, res) => {
         existingTask.history.push(historyEntry);
         await existingTask.save();
 
-        const populatedTask = await Task.findById(existingTask._id)
-            .populate("assignees", "name email emailNotifications")
-            .populate("collaborators", "name email emailNotifications")
-            .populate("createdBy", "name email")
-            .populate("history.user", "name email")
-            .populate("evaluation.evaluatedBy", "name email")
-            .populate("relatedDocument", "docCode docNum shortDescription title files docVariant sentBy")
-            .populate("subtasks.assignee", "name email")
-            .populate("subtasks.createdBy", "name email");
+        // Gửi thông báo cho các thành viên được giao việc con (trừ chính người tạo)
+        try {
+            const updaterStr = updater ? updater.toString() : '';
+            const notifyIds = newSubtask.assignees.filter(id => id !== updaterStr);
+            if (notifyIds.length > 0) {
+                const creatorName = req.user?.name || "Lãnh đạo / Người giao việc";
+                const notifs = notifyIds.map(recId => ({
+                    recipient: recId,
+                    sender: updater,
+                    type: "TASK_ASSIGNED",
+                    title: "Bạn được phân công công việc con mới",
+                    message: `${creatorName} đã giao cho bạn công việc con "${newSubtask.title}" thuộc công việc "${existingTask.title}".`,
+                    task: existingTask._id,
+                    link: `/schedule?taskId=${existingTask._id}`,
+                    isRead: false,
+                    isPopupShown: false,
+                    metadata: {
+                        taskId: existingTask._id,
+                        taskTitle: existingTask.title,
+                        subtaskTitle: newSubtask.title,
+                        creatorName,
+                    }
+                }));
+                await Notification.insertMany(notifs);
+            }
+        } catch (notifyErr) {
+            console.error("Lỗi tạo thông báo khi thêm việc con:", notifyErr);
+        }
+
+        const populatedTask = await populateTaskFields(Task.findById(existingTask._id));
 
         res.status(201).json({ success: true, message: "Thêm công việc con thành công", data: populatedTask });
     } catch (error) {
@@ -2313,7 +2499,19 @@ const addSubtask = async (req, res) => {
 const updateSubtask = async (req, res) => {
     try {
         const { taskId, subtaskId } = req.params;
-        const { title, assignee, startDate, endDate, status } = req.body;
+        const {
+            title,
+            assignee,
+            assignees,
+            startDate,
+            endDate,
+            status,
+            myStatus,
+            myResultReport,
+            targetUserId,
+            assigneeStatuses: reqAssigneeStatuses,
+            confirmAllDone
+        } = req.body;
 
         const existingTask = await Task.findById(taskId);
         if (!existingTask) {
@@ -2330,25 +2528,83 @@ const updateSubtask = async (req, res) => {
         }
 
         const updater = req.user ? req.user._id : null;
+        const updaterId = updater ? updater.toString() : '';
+        const currentUserRole = req.user ? req.user.role : '';
+        const statusLabels = { 'TODO': 'Chưa làm', 'IN_PROGRESS': 'Đang làm', 'DONE': 'Hoàn thành' };
         const historyDetails = [];
+
+        // Kiểm tra quyền quản trị công việc con
+        let isUpdaterBGH = currentUserRole === 'bgh';
+        if (!isUpdaterBGH && req.user && req.user.department) {
+            const updaterDept = await Department.findById(req.user.department).select("departmentCode departmentName").lean();
+            if (updaterDept && (updaterDept.departmentCode === 'BGH' || (updaterDept.departmentName && updaterDept.departmentName.toLowerCase().includes('ban giám hiệu')))) {
+                isUpdaterBGH = true;
+            }
+        }
+        if (!isUpdaterBGH && req.user && req.user.position) {
+            const updaterPos = await Position.findById(req.user.position).select("positionName abbreviation code").lean();
+            if (updaterPos) {
+                const pName = (updaterPos.positionName || '').toLowerCase();
+                const pCode = (updaterPos.abbreviation || updaterPos.code || '').toUpperCase();
+                const isFormer = pName.includes('nguyên') || pName.includes('cựu') || ['NHT', 'NPHT'].includes(pCode);
+                if (!isFormer && (['HT', 'QHT', 'PHT'].includes(pCode) || pName.includes('quyền hiệu trưởng') || pName.includes('phó hiệu trưởng') || (pName.includes('hiệu trưởng') && !pName.includes('trợ lý') && !pName.includes('thư ký')))) {
+                    isUpdaterBGH = true;
+                }
+            }
+        }
+
+        const isTaskCreator = Boolean(existingTask.createdBy && updaterId && existingTask.createdBy.toString() === updaterId);
+        const isSubCreator = Boolean(subtask.createdBy && updaterId && subtask.createdBy.toString() === updaterId);
+        const isMainAssignee = Array.isArray(existingTask.assignees) && existingTask.assignees.some(a => (a._id || a).toString() === updaterId);
+        const isManagerRole = ['admin', 'manager'].includes(currentUserRole) || isUpdaterBGH;
+        const canOverrideAll = isTaskCreator || isSubCreator || isMainAssignee || isManagerRole;
+
+        let isUpdaterCapTruong = false;
+        if (!isManagerRole && (currentUserRole === 'captruong' || currentUserRole === 'staff')) {
+            isUpdaterCapTruong = true;
+        }
+
+        const canUpdateSubMember = async (memberIdStr) => {
+            const cleanTarget = String(memberIdStr);
+            if (cleanTarget === updaterId) return true;
+            if (canOverrideAll) return true;
+            if (isUpdaterCapTruong && req.user?.department) {
+                const targetUserObj = await User.findById(cleanTarget).select("role department").lean();
+                if (targetUserObj && targetUserObj.department) {
+                    const sameDept = targetUserObj.department.toString() === req.user.department.toString();
+                    const isSubordinate = ['cappho', 'chuyenvien', 'gv-cv', 'gv-vc', 'user', 'staff'].includes(targetUserObj.role || '');
+                    if (sameDept && isSubordinate) return true;
+                }
+            }
+            return false;
+        };
 
         if (title && title.trim() !== subtask.title) {
             historyDetails.push(`Đổi tên việc con từ "${subtask.title}" sang "${title.trim()}"`);
             subtask.title = title.trim();
         }
 
-        if (assignee !== undefined) {
-            const oldAssigneeId = subtask.assignee ? subtask.assignee.toString() : null;
-            const newAssigneeId = assignee ? assignee.toString() : null;
-            if (oldAssigneeId !== newAssigneeId) {
-                if (newAssigneeId) {
-                    const newUser = await User.findById(newAssigneeId).select('name');
-                    historyDetails.push(`Phân công việc con "${subtask.title}" cho: ${newUser?.name || 'nhân sự mới'}`);
+        // Cập nhật danh sách người thực hiện (hỗ trợ cả mảng assignees mới và field đơn assignee cũ)
+        const oldSubAssignees = getSubtaskAssigneeIds(subtask);
+        let effectiveSubAssignees = [...oldSubAssignees];
+
+        if (assignees !== undefined || assignee !== undefined) {
+            effectiveSubAssignees = getSubtaskAssigneeIds({ assignees, assignee });
+            const oldSorted = [...oldSubAssignees].sort();
+            const newSorted = [...effectiveSubAssignees].sort();
+            if (JSON.stringify(oldSorted) !== JSON.stringify(newSorted)) {
+                if (effectiveSubAssignees.length > 0) {
+                    const assignedUsers = await User.find({ _id: { $in: effectiveSubAssignees } }).select('name').lean();
+                    historyDetails.push(`Phân công việc con "${subtask.title}" cho: ${assignedUsers.map(u => u.name).join(', ')}`);
                 } else {
                     historyDetails.push(`Bỏ phân công việc con "${subtask.title}"`);
                 }
-                subtask.assignee = assignee || null;
             }
+            subtask.assignees = effectiveSubAssignees;
+            subtask.assignee = effectiveSubAssignees[0] || null;
+        } else {
+            // Đảm bảo field assignees được đồng bộ nếu là dữ liệu cũ chỉ có assignee
+            subtask.assignees = effectiveSubAssignees;
         }
 
         if (startDate !== undefined) {
@@ -2358,34 +2614,220 @@ const updateSubtask = async (req, res) => {
             subtask.endDate = endDate ? new Date(endDate) : null;
         }
 
-        const oldStatus = subtask.status;
-        const isCompletedNow = status === 'DONE' && oldStatus !== 'DONE';
+        // Chuẩn hóa danh sách trạng thái từng thành viên của công việc con (subtask.assigneeStatuses)
+        const now = new Date();
+        let currentSubStatuses = Array.isArray(subtask.assigneeStatuses)
+            ? subtask.assigneeStatuses.map(s => ({
+                user: (s.user?._id || s.user).toString(),
+                status: s.status || 'TODO',
+                resultReport: s.resultReport || '',
+                completedAt: s.completedAt || null,
+                updatedAt: s.updatedAt || now
+            }))
+            : [];
 
-        if (status && status !== subtask.status) {
-            const statusLabels = { 'TODO': 'Chưa làm', 'IN_PROGRESS': 'Đang làm', 'DONE': 'Hoàn thành' };
-            historyDetails.push(`Việc con "${subtask.title}": Chuyển trạng thái sang "${statusLabels[status] || status}"`);
-            subtask.status = status;
-            if (status === 'DONE') {
-                subtask.completedAt = new Date();
-            } else {
-                subtask.completedAt = null;
+        effectiveSubAssignees.forEach(uid => {
+            if (!currentSubStatuses.some(s => s.user === uid)) {
+                currentSubStatuses.push({
+                    user: uid,
+                    status: subtask.status === 'DONE' ? 'DONE' : 'TODO',
+                    resultReport: '',
+                    completedAt: subtask.status === 'DONE' ? (subtask.completedAt || now) : null,
+                    updatedAt: now
+                });
+            }
+        });
+        currentSubStatuses = currentSubStatuses.filter(s => effectiveSubAssignees.includes(s.user));
+
+        const oldSubStatus = subtask.status;
+        let indivCompletedNow = false;
+        let indivCompletedActorName = req.user?.name || "Người thực hiện";
+
+        // 1. Xác nhận hoàn thành cho tất cả thành viên việc con
+        if (confirmAllDone && canOverrideAll && effectiveSubAssignees.length > 0) {
+            currentSubStatuses.forEach(s => {
+                s.status = 'DONE';
+                if (!s.completedAt) s.completedAt = now;
+                if (myResultReport !== undefined && s.user === updaterId) {
+                    s.resultReport = String(myResultReport).trim();
+                }
+                s.updatedAt = now;
+            });
+            historyDetails.push(`Việc con "${subtask.title}": Xác nhận hoàn thành cho tất cả ${effectiveSubAssignees.length} thành viên`);
+        }
+        // 2. Cập nhật tiến độ / báo cáo kết quả cho 1 thành viên cụ thể (myStatus / targetUserId / myResultReport)
+        else if (myStatus !== undefined || myResultReport !== undefined) {
+            const actUserId = targetUserId ? String(targetUserId) : updaterId;
+            const entry = currentSubStatuses.find(s => s.user === actUserId);
+            if (entry) {
+                const allowed = await canUpdateSubMember(actUserId);
+                if (!allowed) {
+                    return res.status(403).json({
+                        success: false,
+                        message: "Bạn không có quyền cập nhật kết quả công việc con của thành viên khác."
+                    });
+                }
+                const targetUserObj = actUserId === updaterId
+                    ? { name: req.user?.name || 'Thành viên' }
+                    : await User.findById(actUserId).select('name').lean();
+                const memberName = targetUserObj?.name || 'Thành viên';
+
+                const nextSt = myStatus !== undefined ? myStatus : entry.status;
+                const nextRep = myResultReport !== undefined ? String(myResultReport).trim() : (entry.resultReport || '');
+                const stDiff = nextSt !== entry.status;
+                const repDiff = myResultReport !== undefined && nextRep !== (entry.resultReport || '');
+
+                if (stDiff || repDiff) {
+                    const prevStLabel = statusLabels[entry.status] || entry.status;
+                    const nextStLabel = statusLabels[nextSt] || nextSt;
+                    if (stDiff && nextSt === 'DONE') {
+                        indivCompletedNow = true;
+                        indivCompletedActorName = memberName;
+                    }
+                    entry.status = nextSt;
+                    entry.resultReport = nextRep;
+                    entry.updatedAt = now;
+                    if (stDiff) {
+                        entry.completedAt = nextSt === 'DONE' ? now : null;
+                    }
+
+                    const repSuffix = nextRep ? ` (Báo cáo kết quả: "${nextRep}")` : '';
+                    if (stDiff) {
+                        historyDetails.push(`Việc con "${subtask.title}": ${memberName} chuyển tiến độ từ "${prevStLabel}" sang "${nextStLabel}"${repSuffix}`);
+                    } else {
+                        historyDetails.push(`Việc con "${subtask.title}": ${memberName} cập nhật báo cáo kết quả: "${nextRep}"`);
+                    }
+                }
+            }
+        }
+        // 3. Cập nhật hàng loạt từ mảng assigneeStatuses
+        else if (Array.isArray(reqAssigneeStatuses)) {
+            for (const r of reqAssigneeStatuses) {
+                const rUserId = (r.user?._id || r.user || '').toString();
+                const target = currentSubStatuses.find(s => s.user === rUserId);
+                if (!target) continue;
+                const newSt = r.status || target.status;
+                const newRep = r.resultReport !== undefined ? String(r.resultReport).trim() : (target.resultReport || '');
+                const stDiff = target.status !== newSt;
+                const repDiff = r.resultReport !== undefined && newRep !== (target.resultReport || '');
+
+                if (stDiff || repDiff) {
+                    const allowed = await canUpdateSubMember(rUserId);
+                    if (allowed) {
+                        const targetUserObj = await User.findById(rUserId).select('name').lean();
+                        const targetName = targetUserObj?.name || 'Thành viên';
+                        const prevStLabel = statusLabels[target.status] || target.status;
+                        const nextStLabel = statusLabels[newSt] || newSt;
+                        if (stDiff && newSt === 'DONE') {
+                            indivCompletedNow = true;
+                            indivCompletedActorName = targetName;
+                        }
+                        target.status = newSt;
+                        target.resultReport = newRep;
+                        target.updatedAt = now;
+                        if (stDiff) {
+                            target.completedAt = newSt === 'DONE' ? now : null;
+                        }
+                        const repSuffix = newRep ? ` (Báo cáo kết quả: "${newRep}")` : '';
+                        if (stDiff) {
+                            historyDetails.push(`Việc con "${subtask.title}": Cập nhật tiến độ của ${targetName} từ "${prevStLabel}" sang "${nextStLabel}"${repSuffix}`);
+                        } else {
+                            historyDetails.push(`Việc con "${subtask.title}": Cập nhật báo cáo kết quả của ${targetName}: "${newRep}"`);
+                        }
+                    }
+                }
+            }
+        }
+        // 4. Cập nhật qua field `status` tổng thể
+        else if (status !== undefined) {
+            if (effectiveSubAssignees.length > 1) {
+                if (canOverrideAll && (status === 'DONE' || status === 'TODO')) {
+                    currentSubStatuses.forEach(s => {
+                        if (s.status !== status) {
+                            s.status = status;
+                            s.completedAt = status === 'DONE' ? (s.completedAt || now) : null;
+                            s.updatedAt = now;
+                        }
+                    });
+                    historyDetails.push(`Việc con "${subtask.title}": Chuyển trạng thái tất cả thành viên sang "${statusLabels[status] || status}"`);
+                } else {
+                    const myEntry = currentSubStatuses.find(s => s.user === updaterId);
+                    if (myEntry && myEntry.status !== status) {
+                        const prevLabel = statusLabels[myEntry.status] || myEntry.status;
+                        const nextLabel = statusLabels[status] || status;
+                        if (status === 'DONE') {
+                            indivCompletedNow = true;
+                            indivCompletedActorName = req.user?.name || 'Thành viên';
+                        }
+                        myEntry.status = status;
+                        myEntry.completedAt = status === 'DONE' ? now : null;
+                        myEntry.updatedAt = now;
+                        historyDetails.push(`Việc con "${subtask.title}": ${req.user?.name || 'Thành viên'} chuyển tiến độ từ "${prevLabel}" sang "${nextLabel}"`);
+                    }
+                }
+            } else if (effectiveSubAssignees.length === 1) {
+                const onlyUid = effectiveSubAssignees[0];
+                const allowed = await canUpdateSubMember(onlyUid);
+                if (!allowed) {
+                    return res.status(403).json({
+                        success: false,
+                        message: "Bạn không có quyền thay đổi trạng thái công việc con này."
+                    });
+                }
+                const onlyEntry = currentSubStatuses[0];
+                if (onlyEntry && onlyEntry.status !== status) {
+                    onlyEntry.status = status;
+                    onlyEntry.completedAt = status === 'DONE' ? now : null;
+                    onlyEntry.updatedAt = now;
+                }
             }
         }
 
+        // Tính toán lại trạng thái tổng thể của việc con dựa trên tiến độ từng thành viên
+        let computedSubStatus = subtask.status;
+        if (effectiveSubAssignees.length > 1) {
+            const allDone = currentSubStatuses.length > 0 && currentSubStatuses.every(s => s.status === 'DONE');
+            const allTodo = currentSubStatuses.length > 0 && currentSubStatuses.every(s => s.status === 'TODO');
+            computedSubStatus = allDone ? 'DONE' : (allTodo ? 'TODO' : 'IN_PROGRESS');
+        } else if (effectiveSubAssignees.length === 1 && currentSubStatuses[0]) {
+            computedSubStatus = currentSubStatuses[0].status;
+        } else if (status) {
+            computedSubStatus = status;
+        }
+
+        subtask.assigneeStatuses = currentSubStatuses;
+        if (computedSubStatus !== oldSubStatus) {
+            subtask.status = computedSubStatus;
+            subtask.completedAt = computedSubStatus === 'DONE' ? (subtask.completedAt || now) : null;
+            if (effectiveSubAssignees.length <= 1 || !historyDetails.some(d => d.includes('Trạng thái chung'))) {
+                historyDetails.push(`Việc con "${subtask.title}": Trạng thái chung chuyển từ "${statusLabels[oldSubStatus] || oldSubStatus}" sang "${statusLabels[computedSubStatus] || computedSubStatus}"`);
+            }
+        }
+
+        const isCompletedNow = subtask.status === 'DONE' && oldSubStatus !== 'DONE';
+
         if (historyDetails.length > 0) {
+            const joinedDetails = historyDetails.join('; ');
+            if (!Array.isArray(subtask.history)) subtask.history = [];
+            subtask.history.push({
+                action: 'Cập nhật việc con',
+                user: updater,
+                details: joinedDetails,
+                timestamp: now
+            });
             existingTask.history.push({
                 action: 'Cập nhật việc con',
                 user: updater,
-                details: historyDetails.join('; '),
-                timestamp: new Date()
+                details: joinedDetails,
+                timestamp: now
             });
         }
 
         existingTask.collaborators = syncCollaboratorsWithSubtasks(existingTask.assignees, existingTask.collaborators, existingTask.subtasks);
         await existingTask.save();
 
-        // Gửi thông báo cho Người giao việc và Người phụ trách chính khi việc con hoàn thành
-        if (isCompletedNow) {
+        // Gửi thông báo cho Người giao việc và Người phụ trách chính khi việc con hoàn thành (cá nhân hoặc toàn bộ)
+        if (isCompletedNow || indivCompletedNow) {
             try {
                 const recipientSet = new Set();
 
@@ -2407,20 +2849,27 @@ const updateSubtask = async (req, res) => {
                     recipientSet.add(subtask.createdBy.toString());
                 }
 
-                // Loại trừ người vừa bấm hoàn thành việc con (để không tự thông báo cho chính mình)
+                // Loại trừ người vừa thao tác
                 if (updater) {
                     recipientSet.delete(updater.toString());
                 }
 
                 const recipientIds = Array.from(recipientSet);
                 if (recipientIds.length > 0) {
-                    const performerName = req.user?.name || "Người thực hiện";
+                    const performerName = indivCompletedActorName || req.user?.name || "Người thực hiện";
+                    const titleStr = isCompletedNow
+                        ? 'Công việc con đã hoàn thành'
+                        : 'Thành viên đã hoàn thành phần việc con';
+                    const msgStr = isCompletedNow
+                        ? `${performerName} đã hoàn thành công việc con "${subtask.title}" thuộc công việc "${existingTask.title}".`
+                        : `${performerName} đã hoàn thành phần việc của mình trong công việc con "${subtask.title}" thuộc công việc "${existingTask.title}".`;
+
                     const notificationsToInsert = recipientIds.map(recId => ({
                         recipient: recId,
                         sender: updater,
                         type: 'SUBTASK_COMPLETED',
-                        title: 'Công việc con đã hoàn thành',
-                        message: `${performerName} đã hoàn thành công việc con "${subtask.title}" thuộc công việc "${existingTask.title}".`,
+                        title: titleStr,
+                        message: msgStr,
                         task: existingTask._id,
                         subtaskId: subtask._id,
                         link: `/schedule?taskId=${existingTask._id}`,
@@ -2432,7 +2881,7 @@ const updateSubtask = async (req, res) => {
                             subtaskId: subtask._id,
                             subtaskTitle: subtask.title,
                             performerName,
-                            completedAt: subtask.completedAt || new Date()
+                            completedAt: now
                         }
                     }));
 
@@ -2443,15 +2892,7 @@ const updateSubtask = async (req, res) => {
             }
         }
 
-        const populatedTask = await Task.findById(existingTask._id)
-            .populate("assignees", "name email emailNotifications")
-            .populate("collaborators", "name email emailNotifications")
-            .populate("createdBy", "name email")
-            .populate("history.user", "name email")
-            .populate("evaluation.evaluatedBy", "name email")
-            .populate("relatedDocument", "docCode docNum shortDescription title files docVariant sentBy")
-            .populate("subtasks.assignee", "name email")
-            .populate("subtasks.createdBy", "name email");
+        const populatedTask = await populateTaskFields(Task.findById(existingTask._id));
 
         res.status(200).json({ success: true, message: "Cập nhật công việc con thành công", data: populatedTask });
     } catch (error) {
@@ -2491,15 +2932,7 @@ const deleteSubtask = async (req, res) => {
 
         await existingTask.save();
 
-        const populatedTask = await Task.findById(existingTask._id)
-            .populate("assignees", "name email emailNotifications")
-            .populate("collaborators", "name email emailNotifications")
-            .populate("createdBy", "name email")
-            .populate("history.user", "name email")
-            .populate("evaluation.evaluatedBy", "name email")
-            .populate("relatedDocument", "docCode docNum shortDescription title files docVariant sentBy")
-            .populate("subtasks.assignee", "name email")
-            .populate("subtasks.createdBy", "name email");
+        const populatedTask = await populateTaskFields(Task.findById(existingTask._id));
 
         res.status(200).json({ success: true, message: "Đã xóa công việc con", data: populatedTask });
     } catch (error) {
@@ -2531,17 +2964,18 @@ const bulkCreateTasks = async (req, res) => {
             const difficultyRate = t.difficultyRate !== undefined ? Number(t.difficultyRate) : 1.0;
             const assignees = Array.isArray(t.assignees) && t.assignees.length > 0 ? t.assignees : (createdBy ? [createdBy] : []);
             let collaborators = Array.isArray(t.collaborators) ? t.collaborators : [];
-            const subtasks = Array.isArray(t.subtasks) ? t.subtasks.map(s => ({
-                title: s.title ? s.title.trim() : "",
-                assignee: s.assignee || null,
-                startDate: s.startDate ? new Date(s.startDate) : null,
-                endDate: s.endDate ? new Date(s.endDate) : null,
-                status: s.status || "TODO",
-                createdBy: createdBy,
-                createdAt: new Date()
-            })).filter(s => s.title) : [];
+            const subtasks = Array.isArray(t.subtasks)
+                ? t.subtasks.map(s => normalizeSubtaskItem(s, createdBy)).filter(s => s.title)
+                : [];
 
             collaborators = syncCollaboratorsWithSubtasks(assignees, collaborators, subtasks);
+
+            const initialAssigneeStatuses = assignees.map(a => ({
+                user: a._id || a,
+                status: t.status || 'TODO',
+                completedAt: t.status === 'DONE' ? new Date() : null,
+                updatedAt: new Date()
+            }));
 
             const newTask = new Task({
                 title: t.title.trim(),
@@ -2550,6 +2984,7 @@ const bulkCreateTasks = async (req, res) => {
                 startDate: t.startDate ? new Date(t.startDate) : new Date(),
                 endDate: t.endDate ? new Date(t.endDate) : new Date(),
                 assignees,
+                assigneeStatuses: initialAssigneeStatuses,
                 collaborators,
                 subtasks,
                 files: [],

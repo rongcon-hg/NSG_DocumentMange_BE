@@ -147,15 +147,26 @@ const generateSingleTaskFromRecurring = async (recTask, triggeredBy = null) => {
         endDate.setHours(endHour, endMinute, 0, 0);
 
         // Chuẩn bị danh sách việc con
-        const subtasks = (recTask.subtasks || []).map(st => ({
-            title: st.title,
-            assignee: st.assignee || undefined,
-            startDate,
-            endDate,
-            status: 'TODO',
-            createdBy: recTask.createdBy,
-            createdAt: new Date()
-        }));
+        const subtasks = (recTask.subtasks || []).map(st => {
+            const subAssignees = Array.isArray(st.assignees) && st.assignees.length > 0
+                ? st.assignees
+                : (st.assignee ? [st.assignee] : []);
+            return {
+                title: st.title,
+                assignee: subAssignees[0] || undefined,
+                assignees: subAssignees,
+                assigneeStatuses: subAssignees.map(u => ({
+                    user: u?._id || u,
+                    status: 'TODO',
+                    updatedAt: new Date()
+                })),
+                startDate,
+                endDate,
+                status: 'TODO',
+                createdBy: recTask.createdBy,
+                createdAt: new Date()
+            };
+        });
 
         const newTask = new Task({
             title: recTask.title,

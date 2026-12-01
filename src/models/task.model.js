@@ -38,6 +38,10 @@ const taskSchema = new mongoose.Schema(
           enum: ["TODO", "IN_PROGRESS", "DONE"],
           default: "TODO",
         },
+        resultReport: {
+          type: String,
+          default: "",
+        },
         completedAt: {
           type: Date,
         },
@@ -148,6 +152,37 @@ const taskSchema = new mongoose.Schema(
       {
         title: { type: String, required: true },
         assignee: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
+        assignees: [
+          {
+            type: mongoose.Schema.Types.ObjectId,
+            ref: "User",
+          },
+        ],
+        assigneeStatuses: [
+          {
+            user: {
+              type: mongoose.Schema.Types.ObjectId,
+              ref: "User",
+              required: true,
+            },
+            status: {
+              type: String,
+              enum: ["TODO", "IN_PROGRESS", "DONE"],
+              default: "TODO",
+            },
+            resultReport: {
+              type: String,
+              default: "",
+            },
+            completedAt: {
+              type: Date,
+            },
+            updatedAt: {
+              type: Date,
+              default: Date.now,
+            },
+          },
+        ],
         startDate: { type: Date },
         endDate: { type: Date },
         status: {
@@ -158,6 +193,14 @@ const taskSchema = new mongoose.Schema(
         completedAt: { type: Date },
         createdBy: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
         createdAt: { type: Date, default: Date.now },
+        history: [
+          {
+            action: String,
+            user: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
+            details: String,
+            timestamp: { type: Date, default: Date.now },
+          },
+        ],
         evaluation: {
           qualityRate: { type: Number, min: 0, max: 100 },
           progressRate: { type: Number, min: 0, max: 100 },

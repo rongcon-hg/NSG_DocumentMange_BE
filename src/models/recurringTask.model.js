@@ -66,6 +66,7 @@ const recurringTaskSchema = new mongoose.Schema(
       {
         title: { type: String, required: true },
         assignee: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
+        assignees: [{ type: mongoose.Schema.Types.ObjectId, ref: "User" }],
       },
     ],
     // Chu kỳ lặp: DAILY (Hàng ngày), WEEKLY (Hàng tuần), MONTHLY (Hàng tháng), QUARTERLY (Hàng quý), SEMESTER (Học kỳ), YEARLY (Hàng năm)
