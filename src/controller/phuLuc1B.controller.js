@@ -342,11 +342,19 @@ const saveOrSubmitPhuLuc1B = async (req, res) => {
       ...period,
     });
 
-    if (existingDoc && existingDoc.status === "APPROVED" && !perms.canApprove) {
+    if (existingDoc && existingDoc.status === "APPROVED" && !perms.isAdminOrManager) {
+      return res.status(403).json({
+        success: false,
+        message:
+          "Hồ sơ Phụ lục 1B này đã được duyệt xong. Chỉ tài khoản Manager mới có quyền Hoàn tác duyệt để Cấp trưởng đánh giá và duyệt lại.",
+      });
+    }
+
+    if (existingDoc && existingDoc.status === "APPROVED" && !perms.isAdminOrManager) {
       return res.status(400).json({
         success: false,
         message:
-          "Hồ sơ Phụ lục 1B đã được cấp có thẩm quyền duyệt. Nếu cần điều chỉnh, vui lòng liên hệ Cấp trưởng hoặc Manager.",
+          "Hồ sơ Phụ lục 1B đã được duyệt. Vui lòng liên hệ Manager để Hoàn tác duyệt trước khi chỉnh sửa.",
       });
     }
 
@@ -568,6 +576,14 @@ const approvePhuLuc1B = async (req, res) => {
       ...period,
     });
 
+    if (existingDoc && existingDoc.status === "APPROVED" && !perms.isAdminOrManager) {
+      return res.status(403).json({
+        success: false,
+        message:
+          "Hồ sơ Phụ lục 1B này đã được duyệt xong. Chỉ tài khoản Manager mới có quyền Hoàn tác duyệt để Cấp trưởng đánh giá và duyệt lại.",
+      });
+    }
+
     const normalizedSelfRank = ["XS", "T", "HTNV", "KHT"].includes(selfRank)
       ? selfRank
       : existingDoc?.selfRank || "XS";
@@ -700,8 +716,186 @@ const approvePhuLuc1B = async (req, res) => {
   }
 };
 
+/**
+ * POST /api/pl1b/undo-approve
+ * Chỉ tài khoản Manager / Admin mới có quyền hoàn tác duyệt để Cấp trưởng có thể đánh giá và duyệt lại
+ */
+const undoApprovePhuLuc1B = async (req, res) => {
+  try {
+    const perms = await resolveActorPermissions(req.user);
+    if (!perms.isAdminOrManager) {
+      return res.status(403).json({
+        success: false,
+        message: "Chỉ tài khoản Manager hoặc Admin mới có quyền hoàn tác duyệt Phụ lục 1B.",
+      });
+    }
+
+    const {
+      targetUserId,
+      periodType: rawPeriodType,
+      year: rawYear,
+      quarter: rawQuarter,
+      month: rawMonth,
+      reason = "",
+    } = req.body;
+
+    if (!targetUserId) {
+      return res.status(400).json({
+        success: false,
+        message: "Thiếu thông tin cán bộ/nhân viên.",
+      });
+    }
+
+    const targetUser = await User.findById(targetUserId);
+    if (!targetUser) {
+      return res.status(404).json({
+        success: false,
+        message: "Không tìm thấy cán bộ/nhân viên.",
+      });
+    }
+
+    const period = normalizePeriodParams({
+      periodType: rawPeriodType,
+      year: rawYear,
+      quarter: rawQuarter,
+      month: rawMonth,
+    });
+
+    const doc = await PhuLuc1B.findOne({
+      user: targetUser._id,
+      ...period,
+    });
+
+    if (!doc) {
+      return res.status(404).json({
+        success: false,
+        message: "Không tìm thấy hồ sơ Phụ lục 1B của kỳ này.",
+      });
+    }
+
+    if (doc.status !== "APPROVED") {
+      return res.status(400).json({
+        success: false,
+        message: "Hồ sơ Phụ lục 1B hiện không ở trạng thái Đã duyệt.",
+      });
+    }
+
+    const prevObj = doc.toObject();
+    const nextPayload = {
+      scores: doc.scores || {},
+      notes: doc.notes || {},
+      selfRank: doc.selfRank || "XS",
+      approvedRank: "",
+      dob: doc.dob || "",
+      partyRole: doc.partyRole || "",
+      unionRole: doc.unionRole || "",
+      totalScoreA: doc.totalScoreA || 0,
+      kpiScore70: doc.kpiScore70 || 0,
+      bonusScore: doc.bonusScore || 0,
+      finalTotalScore: doc.finalTotalScore || 0,
+      approvedScore: null,
+      authorityComment: doc.authorityComment || "",
+      status: "SUBMITTED",
+    };
+
+    const changes = computeChanges(prevObj, nextPayload);
+    const cleanReason = typeof reason === "string" ? reason.trim() : "";
+    const historyEntry = {
+      action: "UNDO_APPROVE",
+      actor: req.user._id,
+      actorName: req.user.name || "",
+      actorRole: req.user.role || "",
+      summary: cleanReason
+        ? `${req.user.name || "Manager"} đã hoàn tác duyệt Phụ lục 1B (${cleanReason})`
+        : `${req.user.name || "Manager"} đã hoàn tác duyệt Phụ lục 1B để Cấp trưởng có thể đánh giá và duyệt lại`,
+      changes,
+      snapshot: {
+        status: nextPayload.status,
+        selfRank: nextPayload.selfRank,
+        approvedRank: nextPayload.approvedRank,
+        totalScoreA: nextPayload.totalScoreA,
+        kpiScore70: nextPayload.kpiScore70,
+        bonusScore: nextPayload.bonusScore,
+        finalTotalScore: nextPayload.finalTotalScore,
+        approvedScore: nextPayload.approvedScore,
+        dob: nextPayload.dob,
+        partyRole: nextPayload.partyRole,
+        unionRole: nextPayload.unionRole,
+        authorityComment: nextPayload.authorityComment,
+      },
+      createdAt: new Date(),
+    };
+
+    doc.status = "SUBMITTED";
+    doc.approvedRank = "";
+    doc.approvedScore = null;
+    doc.approvedBy = null;
+    doc.approvedAt = null;
+    if (!doc.submittedBy) {
+      doc.submittedBy = targetUser._id;
+      doc.submittedAt = new Date();
+    }
+    doc.history.push(historyEntry);
+    await doc.save();
+
+    // Thông báo cho cán bộ và Cấp trưởng đơn vị biết đã mở khóa để đánh giá & duyệt lại
+    try {
+      const recipients = await User.find({
+        _id: { $ne: req.user._id },
+        $or: [
+          { _id: targetUser._id },
+          {
+            department: targetUser.department,
+            role: { $in: ["staff", "captruong"] },
+          },
+        ],
+      })
+        .select("_id")
+        .lean();
+
+      const periodText =
+        period.periodType === "QUARTER"
+          ? `Quý ${period.quarter}/${period.year}`
+          : period.periodType === "MONTH"
+          ? `Tháng ${period.month}/${period.year}`
+          : `Năm ${period.year}`;
+
+      if (recipients.length > 0) {
+        await Notification.insertMany(
+          recipients.map((u) => ({
+            recipient: u._id,
+            sender: req.user._id,
+            type: "GENERAL",
+            title: "Phụ lục 1B đã được hoàn tác duyệt",
+            message: `${req.user.name} đã hoàn tác duyệt Bản tự đánh giá (Phụ lục 1B) của ${targetUser.name} kỳ ${periodText} để Cấp trưởng đánh giá và duyệt lại.`,
+            link: "/schedule/report?type=PL1B",
+            metadata: { pl1bId: doc._id, targetUserId: targetUser._id },
+          }))
+        );
+      }
+    } catch (notiErr) {
+      console.warn("Không thể tạo thông báo hoàn tác duyệt PL1B:", notiErr.message);
+    }
+
+    const populated = await populateRecord(PhuLuc1B.findById(doc._id)).lean();
+    return res.status(200).json({
+      success: true,
+      message: "Đã hoàn tác duyệt Phụ lục 1B! Cấp trưởng có thể đánh giá và duyệt lại.",
+      data: populated,
+    });
+  } catch (error) {
+    console.error("Lỗi undoApprovePhuLuc1B:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Lỗi máy chủ khi hoàn tác duyệt Phụ lục 1B",
+      error: error.message,
+    });
+  }
+};
+
 module.exports = {
   getPhuLuc1BRecords,
   saveOrSubmitPhuLuc1B,
   approvePhuLuc1B,
+  undoApprovePhuLuc1B,
 };

@@ -14,7 +14,7 @@ const historyItemSchema = new mongoose.Schema(
   {
     action: {
       type: String,
-      enum: ["SAVE_DRAFT", "SUBMIT", "UPDATE_AND_APPROVE"],
+      enum: ["SAVE_DRAFT", "SUBMIT", "UPDATE_AND_APPROVE", "UNDO_APPROVE"],
       required: true,
     },
     actor: {
