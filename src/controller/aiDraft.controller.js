@@ -6,6 +6,7 @@ const LegalBasis = require("../models/legalBasis.model");
 const User = require("../models/user.model");
 const {
   GEMINI_REQUEST_OPTIONS,
+  DEFAULT_GEMINI_MODELS,
   formatGeminiErrorMessage,
 } = require("../utils/geminiHelper");
 
