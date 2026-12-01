@@ -8,6 +8,11 @@ require("../models/department.model");
 const { google } = require("googleapis");
 const unzipper = require("unzipper");
 const DriveConfig = require("../models/driveConfig.model");
+const {
+    DEFAULT_GEMINI_MODELS,
+    fetchAvailableGeminiModels,
+    formatGeminiErrorMessage,
+} = require("../utils/geminiHelper");
 
 /**
  * Helper: Xác thực Google Drive qua Service Account (Tránh circular dependency)
@@ -31,17 +36,8 @@ const getDriveAuth = async () => {
     throw new Error("Chưa cấu hình Google Drive Service Account");
 };
 
-// Danh sách các model Gemini khả dụng ổn định cao:
-const GEMINI_MODELS = [
-    "gemini-3.6-flash",
-    "gemini-3.5-flash-lite",
-    "gemini-3.8-flash",
-    "gemini-3.7-flash",
-    "gemini-3.5-flash",
-    "gemini-3.1-pro-preview",
-    "gemini-flash-latest",
-    "gemini-pro-latest",
-];
+// Danh sách các model Gemini khả dụng ưu tiên theo độ ổn định và quota thực tế:
+const GEMINI_MODELS = DEFAULT_GEMINI_MODELS;
 
 /**
  * Helper: Trích xuất văn bản từ tệp Word (.docx) qua unzipper
@@ -255,10 +251,30 @@ Hãy phân tích và trả về định dạng JSON thuần túy (không dùng m
             }
         }
 
-        // Nếu tất cả model đều lỗi khi gửi kèm file (ví dụ lỗi 503 do lưu lượng mạng hoặc file lớn), tự động dự phòng gửi bằng prompt metadata
+        // Nếu tất cả model mặc định đều lỗi, thử dò động danh sách model khả dụng từ API rồi dự phòng metadata
+        if (!responseText) {
+            const discovered = await fetchAvailableGeminiModels(apiKey);
+            const extraModels = discovered.filter((m) => !GEMINI_MODELS.includes(m));
+            for (const modelName of extraModels) {
+                try {
+                    const model = genAI.getGenerativeModel({ model: modelName });
+                    const result = await model.generateContent(contents);
+                    const response = await result.response;
+                    responseText = response.text().trim();
+                    if (responseText) {
+                        usedModel = modelName;
+                        break;
+                    }
+                } catch (discErr) {
+                    lastError = discErr;
+                }
+            }
+        }
+
+        // Nếu vẫn lỗi khi gửi kèm file (ví dụ lỗi 503 hoặc file lớn), dự phòng gửi bằng prompt metadata
         if (!responseText && filePart) {
             console.warn("[AI Summarizer] Thử nghiệm lại với metadata do gửi kèm file bị quá tải...");
-            for (const modelName of ["gemini-2.5-flash", "gemini-3.1-pro-preview", "gemini-3.5-flash", "gemini-flash-latest"]) {
+            for (const modelName of GEMINI_MODELS) {
                 try {
                     const model = genAI.getGenerativeModel({ model: modelName });
                     const result = await model.generateContent([prompt]);
@@ -274,7 +290,7 @@ Hãy phân tích và trả về định dạng JSON thuần túy (không dùng m
         }
 
         if (!responseText) {
-            throw new Error(`Tất cả các model Gemini đều không phản hồi: ${lastError?.message || "Lỗi AI"}`);
+            throw new Error(formatGeminiErrorMessage(lastError, "AI không thể tóm tắt văn bản"));
         }
 
         // Xử lý nếu model trả về bọc trong ```json ... ```
@@ -338,9 +354,16 @@ const extractDocumentMetadataByAI = async (fileBuffer, mimeType = "application/p
         const genAI = new GoogleGenerativeAI(apiKey);
 
         let filePart = null;
+        let docxExtractedText = "";
+        const lowerName = String(originalName || "").toLowerCase();
+        const isDocxFile =
+            (mimeType && mimeType.includes("wordprocessingml")) ||
+            lowerName.endsWith(".docx");
+
         if (fileBuffer && Buffer.isBuffer(fileBuffer)) {
-            // Giới hạn 15MB
-            if (fileBuffer.length <= 15 * 1024 * 1024) {
+            if (isDocxFile) {
+                docxExtractedText = await extractDocxText(fileBuffer);
+            } else if (fileBuffer.length <= 15 * 1024 * 1024) {
                 filePart = {
                     inlineData: {
                         data: fileBuffer.toString("base64"),
@@ -351,7 +374,9 @@ const extractDocumentMetadataByAI = async (fileBuffer, mimeType = "application/p
         }
 
         const prompt = `Bạn là chuyên gia phân tích và bóc tách văn bản hành chính Việt Nam theo Nghị định 30/2020/NĐ-CP.
-Hãy đọc kỹ tệp đính kèm (hoặc trang đầu) và trích xuất chính xác các trường thông tin sau sang định dạng JSON:
+Hãy đọc kỹ tệp đính kèm${docxExtractedText ? " (hoặc nội dung văn bản Word trích xuất bên dưới)" : " (hoặc trang đầu)"} và trích xuất chính xác các trường thông tin sau sang định dạng JSON:
+
+${docxExtractedText ? `=== NỘI DUNG TỆP WORD ===\n${docxExtractedText}\n========================\n` : ""}
 
 {
   "docCode": "Ký hiệu văn bản (Ví dụ: SGDDT-GDTXNNDH, NSG-TCHC, KH-NSG. Không gồm số nếu số tách riêng)",
@@ -400,7 +425,27 @@ LƯU Ý CỰC KỲ QUAN TRỌNG:
         }
 
         if (!responseText) {
-            throw new Error(`AI không thể đọc tệp này: ${lastError?.message || "Lỗi xử lý"}`);
+            const discovered = await fetchAvailableGeminiModels(apiKey);
+            const extraModels = discovered.filter((m) => !GEMINI_MODELS.includes(m));
+            for (const modelName of extraModels) {
+                try {
+                    const model = genAI.getGenerativeModel({ model: modelName });
+                    const result = await model.generateContent(contents);
+                    const response = await result.response;
+                    responseText = response.text();
+                    if (responseText) {
+                        usedModel = modelName;
+                        break;
+                    }
+                } catch (err) {
+                    lastError = err;
+                    console.warn(`[AI OCR] Fallback model ${modelName} thất bại:`, err.message);
+                }
+            }
+        }
+
+        if (!responseText) {
+            throw new Error(formatGeminiErrorMessage(lastError, "AI không thể đọc tệp này"));
         }
 
         let cleaned = responseText.trim();

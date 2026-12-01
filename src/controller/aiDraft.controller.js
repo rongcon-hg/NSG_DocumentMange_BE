@@ -4,6 +4,7 @@ const ChatbotConfig = require("../models/chatbotConfig.model");
 const DocumentDraft = require("../models/documentDraft.model");
 const LegalBasis = require("../models/legalBasis.model");
 const User = require("../models/user.model");
+const { DEFAULT_GEMINI_MODELS, formatGeminiErrorMessage } = require("../utils/geminiHelper");
 
 const DOC_TYPE_LABELS = {
   TO_TRINH: "TỜ TRÌNH",
@@ -36,7 +37,7 @@ const generateAIDraft = async (req, res) => {
     const genAI = new GoogleGenerativeAI(config.geminiApiKey);
 
     // Danh sách model ưu tiên tự động fallback nếu gặp lỗi 503 (quá tải) hoặc lỗi mạng
-    const candidateModels = ["gemini-2.5-flash", "gemini-3.5-flash", "gemini-flash-latest"];
+    const candidateModels = DEFAULT_GEMINI_MODELS;
     const callGeminiWithFallback = async (contentPrompt) => {
       let lastErr = null;
       for (const m of candidateModels) {
@@ -49,7 +50,7 @@ const generateAIDraft = async (req, res) => {
           console.warn(`[AI Draft] Model ${m} gặp lỗi:`, err.message, "Đang thử model tiếp theo...");
         }
       }
-      throw lastErr || new Error("Không thể kết nối đến dịch vụ AI.");
+      throw new Error(formatGeminiErrorMessage(lastErr, "Không thể kết nối đến dịch vụ AI"));
     };
 
     const typeLabel = DOC_TYPE_LABELS[docType] || "VĂN BẢN HÀNH CHÍNH";
@@ -188,7 +189,7 @@ const auditDocumentCompliance = async (req, res) => {
     }
 
     const genAI = new GoogleGenerativeAI(config.geminiApiKey);
-    const candidateModels = ["gemini-2.5-flash", "gemini-3.5-flash", "gemini-flash-latest"];
+    const candidateModels = DEFAULT_GEMINI_MODELS;
     const callGeminiWithFallback = async (contentPrompt) => {
       let lastErr = null;
       for (const m of candidateModels) {
@@ -201,7 +202,7 @@ const auditDocumentCompliance = async (req, res) => {
           console.warn(`[AI Audit] Model ${m} gặp lỗi:`, err.message, "Đang thử model tiếp theo...");
         }
       }
-      throw lastErr || new Error("Không thể kết nối đến dịch vụ AI.");
+      throw new Error(formatGeminiErrorMessage(lastErr, "Không thể kết nối đến dịch vụ AI"));
     };
 
     const auditPrompt = `
@@ -320,7 +321,7 @@ const fixDocumentCompliance = async (req, res) => {
     }
 
     const genAI = new GoogleGenerativeAI(config.geminiApiKey);
-    const candidateModels = ["gemini-2.5-flash", "gemini-3.5-flash", "gemini-flash-latest"];
+    const candidateModels = DEFAULT_GEMINI_MODELS;
     const callGeminiWithFallback = async (contentPrompt) => {
       let lastErr = null;
       for (const m of candidateModels) {
@@ -333,7 +334,7 @@ const fixDocumentCompliance = async (req, res) => {
           console.warn(`[AI Fix] Model ${m} gặp lỗi:`, err.message, "Đang thử model tiếp theo...");
         }
       }
-      throw lastErr || new Error("Không thể kết nối đến dịch vụ AI.");
+      throw new Error(formatGeminiErrorMessage(lastErr, "Không thể kết nối đến dịch vụ AI"));
     };
 
     const fixPrompt = `

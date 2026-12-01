@@ -1764,9 +1764,14 @@ const extractMetadataByAI = async (req, res) => {
         });
     } catch (error) {
         console.error("Lỗi extractMetadataByAI:", error);
-        res.status(500).json({
+        const { formatGeminiErrorMessage } = require("../utils/geminiHelper");
+        const cleanMsg = error.message && (error.message.includes("[GoogleGenerativeAI Error]") || error.message.includes('"@type"'))
+            ? formatGeminiErrorMessage(error, "AI không thể đọc tệp này")
+            : (error.message || "Lỗi khi trích xuất dữ liệu văn bản bằng AI");
+        const statusCode = cleanMsg.includes("(429)") ? 429 : 500;
+        res.status(statusCode).json({
             success: false,
-            message: error.message || "Lỗi khi trích xuất dữ liệu văn bản bằng AI"
+            message: cleanMsg
         });
     }
 };
