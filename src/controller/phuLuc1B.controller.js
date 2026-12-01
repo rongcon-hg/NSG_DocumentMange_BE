@@ -88,6 +88,14 @@ const normalizePeriodParams = ({ periodType, year, quarter, month }) => {
 const formatRankValue = (val) => RANK_LABELS[val || ""] || val || "";
 const formatStatusValue = (val) => STATUS_LABELS[val || ""] || val || "";
 
+const getRankByScore = (score) => {
+  const num = Number(score) || 0;
+  if (num >= 90) return "XS";
+  if (num >= 70) return "T";
+  if (num >= 50) return "HTNV";
+  return "KHT";
+};
+
 const computeChanges = (prevDoc, nextData) => {
   const changes = [];
   const pushDiff = (field, label, oldVal, newVal) => {
@@ -570,10 +578,12 @@ const saveOrSubmitPhuLuc1B = async (req, res) => {
         ? "APPROVED"
         : "DRAFT";
 
+    const numericFinalScore = Number(finalTotalScore) || 0;
+    const autoRank = getRankByScore(numericFinalScore);
     const nextPayload = {
       scores: scores && typeof scores === "object" ? scores : {},
       notes: notes && typeof notes === "object" ? notes : {},
-      selfRank: ["XS", "T", "HTNV", "KHT"].includes(selfRank) ? selfRank : "XS",
+      selfRank: ["XS", "T", "HTNV", "KHT"].includes(selfRank) ? selfRank : autoRank,
       approvedRank: existingDoc?.approvedRank || "",
       dob: typeof dob === "string" ? dob.trim() : "",
       partyRole: typeof partyRole === "string" ? partyRole.trim() : "",
@@ -581,7 +591,7 @@ const saveOrSubmitPhuLuc1B = async (req, res) => {
       totalScoreA: Number(totalScoreA) || 0,
       kpiScore70: Number(kpiScore70) || 0,
       bonusScore: Number(bonusScore) || 0,
-      finalTotalScore: Number(finalTotalScore) || 0,
+      finalTotalScore: numericFinalScore,
       approvedScore: existingDoc?.approvedScore ?? null,
       authorityComment: existingDoc?.authorityComment || "",
       reviewer: reviewerUser ? reviewerUser._id : (existingDoc?.reviewer || null),
@@ -827,14 +837,14 @@ const approvePhuLuc1B = async (req, res) => {
       });
     }
 
+    const numericFinalScore = Number(finalTotalScore) || 0;
+    const autoRank = getRankByScore(numericFinalScore);
     const normalizedSelfRank = ["XS", "T", "HTNV", "KHT"].includes(selfRank)
       ? selfRank
-      : existingDoc?.selfRank || "XS";
+      : existingDoc?.selfRank || autoRank;
     const normalizedApprovedRank = ["XS", "T", "HTNV", "KHT"].includes(approvedRank)
       ? approvedRank
       : normalizedSelfRank;
-
-    const numericFinalScore = Number(finalTotalScore) || 0;
     const numericApprovedScore =
       approvedScore !== undefined && approvedScore !== null && approvedScore !== ""
         ? Number(approvedScore)
