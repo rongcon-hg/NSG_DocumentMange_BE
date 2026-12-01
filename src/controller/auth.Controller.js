@@ -297,7 +297,7 @@ const getAllUser = async (req, res) => {
     }
 
     const users = await User.find(filter)
-      .select("_id name email mobile birthDate partyPosition unionPosition position department role signature")
+      .select("_id name email mobile birthDate partyPosition unionPosition zaloId description position department role signature")
       .populate("position", "_id positionName positionCode")
       .populate("department", "_id departmentName departmentCode")
       .sort({ createdAt: -1 });
@@ -403,6 +403,10 @@ const upadteInfo = async (req, res) => {
         user.unionPosition = typeof updatedData.unionPosition === 'string' ? updatedData.unionPosition.trim() : String(updatedData.unionPosition || '');
       }
 
+      if (updatedData.description !== undefined) {
+        user.description = typeof updatedData.description === 'string' ? updatedData.description.trim() : String(updatedData.description || '');
+      }
+
       if (updatedData.zaloId !== undefined) {
         const cleanZaloId = typeof updatedData.zaloId === 'string' ? updatedData.zaloId.trim() : String(updatedData.zaloId || '');
         // Bỏ qua nếu trình duyệt tự động điền nhầm email (chứa ký tự '@') vào trường zaloId
@@ -438,6 +442,8 @@ const upadteInfo = async (req, res) => {
           ...updatedData.themePreference
         };
       }
+
+      const prevDepartmentStr = user.department ? String(user.department) : "";
 
       // Cho phép cập nhật phòng ban/chức vụ nếu là admin/manager và có truyền lên
       if (["admin", "manager"].includes(req.user?.role)) {
@@ -475,38 +481,51 @@ const upadteInfo = async (req, res) => {
   
       await user.save();
 
-      // Tự động đồng bộ quyền truy cập văn bản / công việc liên quan sau khi cập nhật đơn vị:
-      if (user.department && updatedData.department !== undefined) {
-        try {
-          const Document = require("../models/document.model");
-          const deptDocs = await Document.find({
-            "executors": { $elemMatch: { executorType: "Department", executorId: user.department } },
-            "assignedToUsers.userId": { $ne: user._id }
-          }).select("_id assignedToUsers deadlineDay");
+      const newDepartmentStr = user.department ? String(user.department) : "";
+      const departmentChanged = updatedData.department !== undefined && newDepartmentStr && newDepartmentStr !== prevDepartmentStr;
 
-          for (const doc of deptDocs) {
-            doc.assignedToUsers.push({
-              userId: user._id,
-              status: "received",
-              isRead: false,
-              receivedDate: null,
-              onTime: null
-            });
-            await doc.save();
-          }
-        } catch (syncErr) {
-          console.warn("Lỗi tự động đồng bộ văn bản của đơn vị mới cho người dùng:", syncErr.message);
-        }
-      }
+      await user.populate([
+        { path: "position", select: "_id positionName positionCode" },
+        { path: "department", select: "_id departmentName departmentCode" },
+      ]);
 
       const userResponse = user.toObject();
       delete userResponse.password;
-  
+
+      // Trả kết quả ngay cho client, tránh block HTTP request nếu phòng ban có nhiều văn bản cũ
       res.status(200).json({
         success: true,
-        message: "User information updated successfully.",
+        message: "Cập nhật thông tin người dùng thành công.",
         data: userResponse,
       });
+
+      // Tự động đồng bộ quyền truy cập văn bản khi người dùng đổi sang đơn vị mới (chạy nền bằng 1 lệnh updateMany)
+      if (departmentChanged) {
+        setImmediate(async () => {
+          try {
+            const Document = require("../models/document.model");
+            await Document.updateMany(
+              {
+                executors: { $elemMatch: { executorType: "Department", executorId: user.department._id || user.department } },
+                "assignedToUsers.userId": { $ne: user._id },
+              },
+              {
+                $push: {
+                  assignedToUsers: {
+                    userId: user._id,
+                    status: "received",
+                    isRead: false,
+                    receivedDate: null,
+                    onTime: null,
+                  },
+                },
+              }
+            );
+          } catch (syncErr) {
+            console.warn("Lỗi tự động đồng bộ văn bản của đơn vị mới cho người dùng:", syncErr.message);
+          }
+        });
+      }
     } catch (error) {
       console.error("Error in upadteInfo controller: ", error.message);
       res.status(500).json({ message: "Server Error!", error: error.message });
