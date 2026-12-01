@@ -337,15 +337,15 @@ const dispatchPhuLuc1BNotifications = async ({
 const getPendingPhuLuc1BCount = async (req, res) => {
   try {
     const perms = await resolveActorPermissions(req.user);
-    let pendingReviewCount = 0;
+    let pendingQuery = null;
 
     if (perms.isAdminOrManager) {
-      pendingReviewCount = await PhuLuc1B.countDocuments({ status: "SUBMITTED" });
+      pendingQuery = { status: "SUBMITTED" };
     } else if (perms.isBGH) {
-      pendingReviewCount = await PhuLuc1B.countDocuments({
+      pendingQuery = {
         status: "SUBMITTED",
         reviewer: req.user._id,
-      });
+      };
     } else if (perms.isCapTruong) {
       const deptUsers = await User.find({
         department: req.user.department,
@@ -355,13 +355,33 @@ const getPendingPhuLuc1BCount = async (req, res) => {
         .lean();
       const deptUserIds = deptUsers.map((u) => u._id);
       if (deptUserIds.length > 0) {
-        pendingReviewCount = await PhuLuc1B.countDocuments({
+        pendingQuery = {
           status: "SUBMITTED",
           user: { $in: deptUserIds },
           $or: [{ reviewer: null }, { reviewer: req.user._id }],
-        });
+        };
       }
     }
+
+    let pendingList = [];
+    if (pendingQuery) {
+      pendingList = await PhuLuc1B.find(pendingQuery)
+        .populate({
+          path: "user",
+          select: "name email department position role",
+          populate: [
+            { path: "department", select: "departmentName departmentCode" },
+            { path: "position", select: "positionName" },
+          ],
+        })
+        .populate("reviewer", "name")
+        .select("user periodType year quarter month finalTotalScore selfRank submittedAt reviewer")
+        .sort({ submittedAt: -1, updatedAt: -1 })
+        .limit(50)
+        .lean();
+    }
+
+    const pendingReviewCount = pendingList.length;
 
     const unreadNotifCount = await Notification.countDocuments({
       recipient: req.user._id,
@@ -376,6 +396,7 @@ const getPendingPhuLuc1BCount = async (req, res) => {
       count,
       pendingReviewCount,
       unreadNotifCount,
+      pendingList,
     });
   } catch (error) {
     console.error("Lỗi getPendingPhuLuc1BCount:", error);
