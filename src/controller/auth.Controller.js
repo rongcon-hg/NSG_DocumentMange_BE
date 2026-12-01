@@ -99,7 +99,7 @@ const determineRoleByPosition = (posDoc, currentRole = "staff") => {
 };
 
 const createUser = async (req,res)=>{
-    const {email,password,name,mobile,position,department,description,role} = req.body;
+    const {email,password,name,mobile,birthDate,partyPosition,unionPosition,position,department,description,role} = req.body;
 
     try {
         const userExists = await User.findOne({ email });
@@ -119,7 +119,19 @@ const createUser = async (req,res)=>{
           }
         }
 
-        const user = await User.create({ email,password,name,mobile,position,department,description,role: finalRole});
+        const user = await User.create({
+            email,
+            password,
+            name,
+            mobile,
+            birthDate: typeof birthDate === "string" ? birthDate.trim() : String(birthDate || ""),
+            partyPosition: typeof partyPosition === "string" ? partyPosition.trim() : String(partyPosition || ""),
+            unionPosition: typeof unionPosition === "string" ? unionPosition.trim() : String(unionPosition || ""),
+            position,
+            department,
+            description,
+            role: finalRole
+        });
         const { accessToken} = generateToken(user._id, user.role);
         res.status(200).json({
             accessToken: accessToken,
@@ -285,7 +297,7 @@ const getAllUser = async (req, res) => {
     }
 
     const users = await User.find(filter)
-      .select("_id name email mobile position department role signature")
+      .select("_id name email mobile birthDate partyPosition unionPosition position department role signature")
       .populate("position", "_id positionName positionCode")
       .populate("department", "_id departmentName departmentCode")
       .sort({ createdAt: -1 });
@@ -377,6 +389,18 @@ const upadteInfo = async (req, res) => {
 
       if (updatedData.mobile !== undefined) {
         user.mobile = typeof updatedData.mobile === 'string' ? updatedData.mobile.trim() : String(updatedData.mobile || '');
+      }
+
+      if (updatedData.birthDate !== undefined) {
+        user.birthDate = typeof updatedData.birthDate === 'string' ? updatedData.birthDate.trim() : String(updatedData.birthDate || '');
+      }
+
+      if (updatedData.partyPosition !== undefined) {
+        user.partyPosition = typeof updatedData.partyPosition === 'string' ? updatedData.partyPosition.trim() : String(updatedData.partyPosition || '');
+      }
+
+      if (updatedData.unionPosition !== undefined) {
+        user.unionPosition = typeof updatedData.unionPosition === 'string' ? updatedData.unionPosition.trim() : String(updatedData.unionPosition || '');
       }
 
       if (updatedData.zaloId !== undefined) {
@@ -739,6 +763,9 @@ const importUsers = async (req, res) => {
       const email = u.email ? String(u.email).trim().toLowerCase() : "";
       const name = u.name ? String(u.name).trim() : "";
       const mobile = u.mobile ? String(u.mobile).trim() : "";
+      const birthDate = u.birthDate ? String(u.birthDate).trim() : "";
+      const partyPosition = u.partyPosition ? String(u.partyPosition).trim() : "";
+      const unionPosition = u.unionPosition ? String(u.unionPosition).trim() : "";
       const password = u.password ? String(u.password).trim() : "123456";
       const department = u.department;
       const position = u.position;
@@ -797,6 +824,9 @@ const importUsers = async (req, res) => {
           email,
           password,
           mobile,
+          birthDate,
+          partyPosition,
+          unionPosition,
           department,
           position,
           role: finalRole,

@@ -29,6 +29,21 @@ const userSchema = new mongoose.Schema({
         type: String,
         default: "",
     },
+    birthDate: {
+        type: String,
+        default: "",
+        trim: true,
+    },
+    partyPosition: {
+        type: String,
+        default: "",
+        trim: true,
+    },
+    unionPosition: {
+        type: String,
+        default: "",
+        trim: true,
+    },
     zaloId: {
         type: String,
         default: "",

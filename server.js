@@ -233,6 +233,11 @@ const directMessageRoutes = require('./src/routes/directMessage.routes');
 app.use('/api/messages', directMessageRoutes);
 app.use('/messages', directMessageRoutes);
 
+// Phụ lục 1B (Bản tự đánh giá cá nhân) routes
+const phuLuc1BRoutes = require('./src/routes/phuLuc1B.routes');
+app.use('/api/pl1b', phuLuc1BRoutes);
+app.use('/pl1b', phuLuc1BRoutes);
+
 // Cron endpoint for Vercel
 const cronRoutes = require('./src/routes/cronRoutes');
 app.use('/api/cron', cronRoutes);

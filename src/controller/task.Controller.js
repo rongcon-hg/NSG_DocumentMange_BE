@@ -1796,7 +1796,7 @@ const getKpiStats = async (req, res) => {
         }
 
         const users = await User.find(userFilter)
-            .select("name email department position role signature")
+            .select("name email birthDate partyPosition unionPosition department position role signature")
             .populate("department", "departmentName departmentCode")
             .populate("position", "positionName")
             .lean();
