@@ -1957,6 +1957,119 @@ const sendLegalBasisStatusEmail = async (recipients, legalDoc, statusType = "ACT
     }
 };
 
+const sendPhuLuc1BNotificationEmail = async ({
+    recipientUsers = [],
+    action = "SUBMIT",
+    targetUser = {},
+    actorName = "Cán bộ",
+    reviewerUser = null,
+    periodText = "",
+    score = 0,
+    rankText = "",
+    comment = "",
+}) => {
+    try {
+        if (!Array.isArray(recipientUsers) || recipientUsers.length === 0) return false;
+        const allowedUsers = recipientUsers.filter(
+            (u) => u && u.email && (!u.emailNotifications || u.emailNotifications.enabled !== false)
+        );
+        const toList = Array.from(new Set(allowedUsers.map((u) => u.email.trim()).filter(Boolean)));
+        if (toList.length === 0) return false;
+
+        const { transporter, sender, brandName } = await getTransporterAndSender();
+
+        let badgeColor = "#2563eb";
+        let headerBg = "#1d4ed8";
+        let actionTitle = "HỒ SƠ PHỤ LỤC 1B MỚI GỬI DUYỆT";
+        let actionBadge = "Chờ duyệt";
+
+        if (action === "UPDATE_AND_APPROVE") {
+            badgeColor = "#059669";
+            headerBg = "#047857";
+            actionTitle = "PHỤ LỤC 1B ĐÃ ĐƯỢC DUYỆT";
+            actionBadge = "Đã duyệt";
+        } else if (action === "UNDO_APPROVE") {
+            badgeColor = "#d97706";
+            headerBg = "#b45309";
+            actionTitle = "PHỤ LỤC 1B ĐƯỢC HOÀN TÁC DUYỆT";
+            actionBadge = "Chờ đánh giá & duyệt lại";
+        }
+
+        const deptName = targetUser?.department?.departmentName || "";
+        const targetDisplay = deptName ? `${targetUser?.name || "Cán bộ"} (${deptName})` : (targetUser?.name || "Cán bộ");
+        const subject = `[${brandName}] ${actionTitle}: ${targetUser?.name || ""} - ${periodText}`;
+
+        const htmlContent = `
+        <div style="font-family: Arial, sans-serif; max-width: 650px; margin: 0 auto; border: 1px solid #e2e8f0; border-radius: 10px; overflow: hidden; background-color: #ffffff;">
+            <div style="background: ${headerBg}; color: #ffffff; padding: 18px 24px;">
+                <h2 style="margin: 0; font-size: 18px; letter-spacing: 0.3px;">📋 ${actionTitle}</h2>
+                <div style="font-size: 13px; opacity: 0.9; margin-top: 4px;">Bản tự đánh giá, xếp loại cá nhân (Mẫu 01-B)</div>
+            </div>
+            <div style="padding: 20px 24px; color: #1e293b; font-size: 14px; line-height: 1.6;">
+                <table style="width: 100%; border-collapse: collapse;">
+                    <tr>
+                        <td style="padding: 8px 10px; border-bottom: 1px solid #e2e8f0; font-weight: bold; color: #475569; width: 38%;">Cán bộ được đánh giá:</td>
+                        <td style="padding: 8px 10px; border-bottom: 1px solid #e2e8f0; font-weight: bold;">${targetDisplay}</td>
+                    </tr>
+                    <tr>
+                        <td style="padding: 8px 10px; border-bottom: 1px solid #e2e8f0; font-weight: bold; color: #475569;">Kỳ đánh giá:</td>
+                        <td style="padding: 8px 10px; border-bottom: 1px solid #e2e8f0;">${periodText}</td>
+                    </tr>
+                    <tr>
+                        <td style="padding: 8px 10px; border-bottom: 1px solid #e2e8f0; font-weight: bold; color: #475569;">Trạng thái:</td>
+                        <td style="padding: 8px 10px; border-bottom: 1px solid #e2e8f0;">
+                            <span style="background: ${badgeColor}; color: #fff; padding: 3px 10px; border-radius: 12px; font-size: 12px; font-weight: bold;">${actionBadge}</span>
+                        </td>
+                    </tr>
+                    <tr>
+                        <td style="padding: 8px 10px; border-bottom: 1px solid #e2e8f0; font-weight: bold; color: #475569;">Tổng điểm:</td>
+                        <td style="padding: 8px 10px; border-bottom: 1px solid #e2e8f0; font-weight: bold; color: #1d4ed8;">${score} / 100 điểm</td>
+                    </tr>
+                    <tr>
+                        <td style="padding: 8px 10px; border-bottom: 1px solid #e2e8f0; font-weight: bold; color: #475569;">Mức xếp loại:</td>
+                        <td style="padding: 8px 10px; border-bottom: 1px solid #e2e8f0; font-weight: bold; color: #059669;">${rankText}</td>
+                    </tr>
+                    ${reviewerUser ? `
+                    <tr>
+                        <td style="padding: 8px 10px; border-bottom: 1px solid #e2e8f0; font-weight: bold; color: #475569;">Lãnh đạo BGH duyệt:</td>
+                        <td style="padding: 8px 10px; border-bottom: 1px solid #e2e8f0; font-weight: bold;">${reviewerUser.name || ""}</td>
+                    </tr>` : ""}
+                    ${comment ? `
+                    <tr>
+                        <td style="padding: 8px 10px; border-bottom: 1px solid #e2e8f0; font-weight: bold; color: #475569;">Nhận xét / Lý do:</td>
+                        <td style="padding: 8px 10px; border-bottom: 1px solid #e2e8f0;">${comment}</td>
+                    </tr>` : ""}
+                    <tr>
+                        <td style="padding: 8px 10px; font-weight: bold; color: #475569;">Người thực hiện:</td>
+                        <td style="padding: 8px 10px;">${actorName} (${formatVietnamDateTime()})</td>
+                    </tr>
+                </table>
+
+                <div style="text-align: center; margin-top: 22px;">
+                    <a href="https://qlvb.namsaigon.edu.vn/schedule/report?type=PL1B" style="background-color: ${headerBg}; color: #ffffff; padding: 11px 24px; text-decoration: none; border-radius: 6px; font-weight: bold; display: inline-block;">
+                        Xem & Xử lý Phụ lục 1B
+                    </a>
+                </div>
+            </div>
+            <div style="background-color: #f8fafc; padding: 12px; text-align: center; font-size: 12px; color: #64748b; border-top: 1px solid #e2e8f0;">
+                Email được gửi tự động từ ${brandName} - Trường Cao đẳng Bách khoa Nam Sài Gòn.
+            </div>
+        </div>`;
+
+        await transporter.sendMail({
+            from: sender,
+            to: toList.join(", "),
+            subject,
+            html: applySystemBranding(htmlContent, brandName),
+        });
+        console.log(`[Email] Đã gửi thông báo Phụ lục 1B (${action}) của "${targetUser?.name}" tới: ${toList.join(", ")}`);
+        return true;
+    } catch (error) {
+        console.error("Error in sendPhuLuc1BNotificationEmail:", error);
+        return false;
+    }
+};
+
 module.exports = {
     sentTempPassword,
     sendRestoreOtpEmail,
@@ -1978,4 +2091,5 @@ module.exports = {
     sendVehicleBookingStatusEmail,
     sendVehicleDispatchedEmail,
     sendLegalBasisStatusEmail,
+    sendPhuLuc1BNotificationEmail,
 };

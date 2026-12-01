@@ -2,6 +2,9 @@ const PhuLuc1B = require("../models/phuLuc1B.model");
 const User = require("../models/user.model");
 const Position = require("../models/position.model");
 const Notification = require("../models/notification.model");
+const { sendPhuLuc1BNotificationEmail } = require("../service/NodeMailer.service/email");
+const zaloOAService = require("../services/zaloOA.service");
+const { sendPushToUsers } = require("../service/webPush.service");
 
 const RANK_LABELS = {
   "": "Chưa xác định",
@@ -222,7 +225,167 @@ const populateRecord = (query) =>
     .populate("user", "name email birthDate partyPosition unionPosition department position role")
     .populate("submittedBy", "name email role")
     .populate("approvedBy", "name email role")
+    .populate({
+      path: "reviewer",
+      select: "name email role position department",
+      populate: { path: "position", select: "positionName" },
+    })
     .populate("history.actor", "name email role");
+
+const formatPeriodText = (period) =>
+  period.periodType === "QUARTER"
+    ? `Quý ${period.quarter}/${period.year}`
+    : period.periodType === "MONTH"
+    ? `Tháng ${period.month}/${period.year}`
+    : `Năm ${period.year}`;
+
+/**
+ * Helper: Gửi đồng thời Thông báo trên App (Notification + WebPush), Email và Bot Zalo
+ * tới tất cả người dùng có liên quan trong luồng Phụ lục 1B.
+ */
+const dispatchPhuLuc1BNotifications = async ({
+  recipientUsers = [],
+  bellRecipientIds = [],
+  senderUser = null,
+  targetUser = {},
+  action = "SUBMIT",
+  title = "",
+  message = "",
+  periodText = "",
+  score = 0,
+  rankText = "",
+  reviewerUser = null,
+  comment = "",
+  pl1bId = null,
+}) => {
+  const dedupedUsersMap = new Map();
+  for (const u of recipientUsers) {
+    if (u && u._id) {
+      dedupedUsersMap.set(String(u._id), u);
+    }
+  }
+  const uniqueUsers = Array.from(dedupedUsersMap.values());
+  const finalBellIds = Array.from(
+    new Set(
+      (bellRecipientIds.length > 0 ? bellRecipientIds : uniqueUsers.map((u) => u._id))
+        .filter((id) => id && (!senderUser?._id || String(id) !== String(senderUser._id)))
+        .map((id) => String(id))
+    )
+  );
+
+  // 1. Lưu thông báo trong app (Notification bell + Popup) & Web Push
+  if (finalBellIds.length > 0) {
+    try {
+      await Notification.insertMany(
+        finalBellIds.map((recId) => ({
+          recipient: recId,
+          sender: senderUser?._id,
+          type: "GENERAL",
+          title,
+          message,
+          link: "/schedule/report?type=PL1B",
+          isRead: false,
+          isPopupShown: false,
+          metadata: { pl1bId, targetUserId: targetUser?._id },
+        }))
+      );
+      sendPushToUsers(finalBellIds, {
+        title,
+        body: message,
+        url: "/schedule/report?type=PL1B",
+      }).catch((err) => console.warn("Lỗi WebPush PL1B:", err?.message));
+    } catch (notiErr) {
+      console.warn("Không thể tạo thông báo trong app PL1B:", notiErr.message);
+    }
+  }
+
+  // 2. Gửi Email & Bot Zalo cho tất cả người dùng có liên quan
+  if (uniqueUsers.length > 0) {
+    const actorName = senderUser?.name || "Hệ thống";
+    sendPhuLuc1BNotificationEmail({
+      recipientUsers: uniqueUsers,
+      action,
+      targetUser,
+      actorName,
+      reviewerUser,
+      periodText,
+      score,
+      rankText,
+      comment,
+    }).catch((err) => console.warn("Lỗi gửi Email PL1B:", err?.message));
+
+    zaloOAService
+      .notifyPhuLuc1B({
+        recipientUsers: uniqueUsers,
+        action,
+        targetUser,
+        actorName,
+        reviewerUser,
+        periodText,
+        score,
+        rankText,
+        comment,
+      })
+      .catch((err) => console.warn("Lỗi gửi Bot Zalo PL1B:", err?.message));
+  }
+};
+
+/**
+ * GET /api/pl1b/pending-count
+ * Đếm số lượng hồ sơ Phụ lục 1B đang chờ duyệt theo phân quyền người dùng đăng nhập
+ */
+const getPendingPhuLuc1BCount = async (req, res) => {
+  try {
+    const perms = await resolveActorPermissions(req.user);
+    let pendingReviewCount = 0;
+
+    if (perms.isAdminOrManager) {
+      pendingReviewCount = await PhuLuc1B.countDocuments({ status: "SUBMITTED" });
+    } else if (perms.isBGH) {
+      pendingReviewCount = await PhuLuc1B.countDocuments({
+        status: "SUBMITTED",
+        reviewer: req.user._id,
+      });
+    } else if (perms.isCapTruong) {
+      const deptUsers = await User.find({
+        department: req.user.department,
+        _id: { $ne: req.user._id },
+      })
+        .select("_id")
+        .lean();
+      const deptUserIds = deptUsers.map((u) => u._id);
+      if (deptUserIds.length > 0) {
+        pendingReviewCount = await PhuLuc1B.countDocuments({
+          status: "SUBMITTED",
+          user: { $in: deptUserIds },
+          $or: [{ reviewer: null }, { reviewer: req.user._id }],
+        });
+      }
+    }
+
+    const unreadNotifCount = await Notification.countDocuments({
+      recipient: req.user._id,
+      isRead: false,
+      link: { $regex: /pl1b/i },
+    });
+
+    const count = perms.canApprove ? pendingReviewCount : unreadNotifCount;
+
+    return res.status(200).json({
+      success: true,
+      count,
+      pendingReviewCount,
+      unreadNotifCount,
+    });
+  } catch (error) {
+    console.error("Lỗi getPendingPhuLuc1BCount:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Lỗi khi lấy số lượng Phụ lục 1B chờ duyệt",
+      count: 0,
+    });
+  }
+};
 
 /**
  * GET /api/pl1b
@@ -301,11 +464,12 @@ const saveOrSubmitPhuLuc1B = async (req, res) => {
       kpiScore70 = 0,
       bonusScore = 0,
       finalTotalScore = 0,
+      reviewerId = null,
       action = "SUBMIT",
     } = req.body;
 
     const effectiveUserId = targetUserId || req.user._id;
-    const targetUser = await User.findById(effectiveUserId);
+    const targetUser = await User.findById(effectiveUserId).populate("department", "departmentName departmentCode");
     if (!targetUser) {
       return res.status(404).json({ success: false, message: "Không tìm thấy cán bộ/nhân viên" });
     }
@@ -322,12 +486,40 @@ const saveOrSubmitPhuLuc1B = async (req, res) => {
       perms.isCapTruong &&
       !perms.isBGH &&
       !perms.isAdminOrManager &&
-      String(targetUser.department) !== String(req.user.department)
+      String(targetUser.department?._id || targetUser.department) !== String(req.user.department)
     ) {
       return res.status(403).json({
         success: false,
         message: "Cấp trưởng chỉ được thao tác đối với nhân sự thuộc đơn vị của mình.",
       });
+    }
+
+    const validAction = action === "SAVE_DRAFT" ? "SAVE_DRAFT" : "SUBMIT";
+    const actorRoleStr = req.user?.role || "";
+    const requiresBghReviewer =
+      validAction === "SUBMIT" &&
+      !perms.isBGH &&
+      !perms.isAdminOrManager &&
+      ["staff", "captruong", "cappho"].includes(actorRoleStr);
+
+    if (requiresBghReviewer && !reviewerId) {
+      return res.status(400).json({
+        success: false,
+        message: "Tài khoản Cấp trưởng / Cấp phó vui lòng chọn Lãnh đạo Ban Giám hiệu phù hợp để Gửi duyệt.",
+      });
+    }
+
+    let reviewerUser = null;
+    if (reviewerId) {
+      reviewerUser = await User.findById(reviewerId).select(
+        "_id name email mobile zaloId emailNotifications zaloNotifications role department position"
+      );
+      if (!reviewerUser) {
+        return res.status(404).json({
+          success: false,
+          message: "Không tìm thấy Lãnh đạo Ban Giám hiệu được chọn.",
+        });
+      }
     }
 
     const period = normalizePeriodParams({
@@ -343,14 +535,6 @@ const saveOrSubmitPhuLuc1B = async (req, res) => {
     });
 
     if (existingDoc && existingDoc.status === "APPROVED" && !perms.isAdminOrManager) {
-      return res.status(403).json({
-        success: false,
-        message:
-          "Hồ sơ Phụ lục 1B này đã được duyệt xong. Chỉ tài khoản Manager mới có quyền Hoàn tác duyệt để Cấp trưởng đánh giá và duyệt lại.",
-      });
-    }
-
-    if (existingDoc && existingDoc.status === "APPROVED" && !perms.isAdminOrManager) {
       return res.status(400).json({
         success: false,
         message:
@@ -358,7 +542,6 @@ const saveOrSubmitPhuLuc1B = async (req, res) => {
       });
     }
 
-    const validAction = action === "SAVE_DRAFT" ? "SAVE_DRAFT" : "SUBMIT";
     const nextStatus =
       validAction === "SUBMIT"
         ? "SUBMITTED"
@@ -380,10 +563,19 @@ const saveOrSubmitPhuLuc1B = async (req, res) => {
       finalTotalScore: Number(finalTotalScore) || 0,
       approvedScore: existingDoc?.approvedScore ?? null,
       authorityComment: existingDoc?.authorityComment || "",
+      reviewer: reviewerUser ? reviewerUser._id : (existingDoc?.reviewer || null),
       status: nextStatus,
     };
 
     const changes = computeChanges(existingDoc ? existingDoc.toObject() : null, nextPayload);
+    if (reviewerUser && String(existingDoc?.reviewer || "") !== String(reviewerUser._id)) {
+      changes.push({
+        field: "reviewer",
+        label: "Lãnh đạo BGH nhận duyệt",
+        oldValue: existingDoc?.reviewer ? String(existingDoc.reviewer) : "",
+        newValue: reviewerUser.name || "",
+      });
+    }
     const historyEntry = {
       action: validAction,
       actor: req.user._id,
@@ -391,7 +583,9 @@ const saveOrSubmitPhuLuc1B = async (req, res) => {
       actorRole: req.user.role || "",
       summary:
         validAction === "SUBMIT"
-          ? `${req.user.name || "Người dùng"} đã lưu và gửi duyệt Phụ lục 1B`
+          ? reviewerUser
+            ? `${req.user.name || "Người dùng"} đã lưu và gửi duyệt Phụ lục 1B lên ${reviewerUser.name}`
+            : `${req.user.name || "Người dùng"} đã lưu và gửi duyệt Phụ lục 1B`
           : `${req.user.name || "Người dùng"} đã lưu nháp Phụ lục 1B`,
       changes,
       snapshot: {
@@ -441,44 +635,60 @@ const saveOrSubmitPhuLuc1B = async (req, res) => {
       unionRole: nextPayload.unionRole,
     });
 
-    // Gửi thông báo cho Cấp trưởng đơn vị / Manager khi người dùng gửi duyệt
+    // Gửi thông báo App, Email & Bot Zalo cho tất cả người dùng có liên quan khi Gửi duyệt
     if (validAction === "SUBMIT") {
       try {
-        const approverUsers = await User.find({
-          _id: { $ne: req.user._id },
-          $or: [
-            {
-              department: targetUser.department,
-              role: { $in: ["staff", "captruong"] },
-            },
-            { role: "manager" },
-          ],
+        const deptId = targetUser.department?._id || targetUser.department;
+        const relatedQueryOr = [{ role: "manager" }];
+        if (deptId && !reviewerUser) {
+          relatedQueryOr.push({
+            department: deptId,
+            role: { $in: ["staff", "captruong"] },
+          });
+        } else if (deptId && targetUser.role === "cappho") {
+          // Cấp phó gửi BGH -> thông báo thêm cho Cấp trưởng đơn vị biết
+          relatedQueryOr.push({
+            department: deptId,
+            role: { $in: ["staff", "captruong"] },
+          });
+        }
+
+        const otherRelatedUsers = await User.find({
+          role: { $nin: [null, ""] },
+          $or: relatedQueryOr,
         })
-          .select("_id")
+          .select("_id name email mobile zaloId emailNotifications zaloNotifications role")
           .lean();
 
-        const periodText =
-          period.periodType === "QUARTER"
-            ? `Quý ${period.quarter}/${period.year}`
-            : period.periodType === "MONTH"
-            ? `Tháng ${period.month}/${period.year}`
-            : `Năm ${period.year}`;
+        const relatedUsers = [...otherRelatedUsers];
+        if (reviewerUser) relatedUsers.push(reviewerUser);
+        relatedUsers.push(targetUser);
+        if (req.user) relatedUsers.push(req.user);
 
-        if (approverUsers.length > 0) {
-          await Notification.insertMany(
-            approverUsers.map((u) => ({
-              recipient: u._id,
-              sender: req.user._id,
-              type: "GENERAL",
-              title: "Hồ sơ Phụ lục 1B mới gửi duyệt",
-              message: `${targetUser.name} đã gửi duyệt Bản tự đánh giá (Phụ lục 1B) kỳ ${periodText} (${nextPayload.finalTotalScore}đ - ${formatRankValue(nextPayload.selfRank)}).`,
-              link: "/schedule/report?type=PL1B",
-              metadata: { pl1bId: doc._id, targetUserId: targetUser._id },
-            }))
-          );
-        }
+        const periodText = formatPeriodText(period);
+        const rankText = formatRankValue(nextPayload.selfRank);
+        const reviewerText = reviewerUser ? ` (Gửi lên: ${reviewerUser.name})` : "";
+
+        await dispatchPhuLuc1BNotifications({
+          recipientUsers: relatedUsers,
+          bellRecipientIds: [
+            ...otherRelatedUsers.map((u) => u._id),
+            ...(reviewerUser ? [reviewerUser._id] : []),
+            ...(String(targetUser._id) !== String(req.user._id) ? [targetUser._id] : []),
+          ],
+          senderUser: req.user,
+          targetUser,
+          action: "SUBMIT",
+          title: "Hồ sơ Phụ lục 1B mới gửi duyệt",
+          message: `${targetUser.name} đã gửi duyệt Bản tự đánh giá (Phụ lục 1B) kỳ ${periodText} (${nextPayload.finalTotalScore}đ - ${rankText})${reviewerText}.`,
+          periodText,
+          score: nextPayload.finalTotalScore,
+          rankText,
+          reviewerUser,
+          pl1bId: doc._id,
+        });
       } catch (notiErr) {
-        console.warn("Không thể tạo thông báo gửi duyệt PL1B:", notiErr.message);
+        console.warn("Không thể gửi thông báo gửi duyệt PL1B:", notiErr.message);
       }
     }
 
@@ -544,7 +754,7 @@ const approvePhuLuc1B = async (req, res) => {
       });
     }
 
-    const targetUser = await User.findById(targetUserId);
+    const targetUser = await User.findById(targetUserId).populate("department", "departmentName departmentCode");
     if (!targetUser) {
       return res.status(404).json({
         success: false,
@@ -556,7 +766,7 @@ const approvePhuLuc1B = async (req, res) => {
       perms.isCapTruong &&
       !perms.isBGH &&
       !perms.isAdminOrManager &&
-      String(targetUser.department) !== String(req.user.department)
+      String(targetUser.department?._id || targetUser.department) !== String(req.user.department)
     ) {
       return res.status(403).json({
         success: false,
@@ -581,6 +791,18 @@ const approvePhuLuc1B = async (req, res) => {
         success: false,
         message:
           "Hồ sơ Phụ lục 1B này đã được duyệt xong. Chỉ tài khoản Manager mới có quyền Hoàn tác duyệt để Cấp trưởng đánh giá và duyệt lại.",
+      });
+    }
+
+    if (
+      existingDoc?.reviewer &&
+      !perms.isBGH &&
+      !perms.isAdminOrManager &&
+      String(existingDoc.reviewer) !== String(req.user._id)
+    ) {
+      return res.status(403).json({
+        success: false,
+        message: "Hồ sơ này đã được gửi lên Lãnh đạo Ban Giám hiệu xét duyệt.",
       });
     }
 
@@ -676,27 +898,44 @@ const approvePhuLuc1B = async (req, res) => {
       unionRole: nextPayload.unionRole,
     });
 
-    // Gửi thông báo cho cán bộ được duyệt
-    if (String(targetUser._id) !== String(req.user._id)) {
-      try {
-        const periodText =
-          period.periodType === "QUARTER"
-            ? `Quý ${period.quarter}/${period.year}`
-            : period.periodType === "MONTH"
-            ? `Tháng ${period.month}/${period.year}`
-            : `Năm ${period.year}`;
-        await Notification.create({
-          recipient: targetUser._id,
-          sender: req.user._id,
-          type: "GENERAL",
-          title: "Phụ lục 1B đã được duyệt",
-          message: `${req.user.name} đã duyệt Bản tự đánh giá (Phụ lục 1B) kỳ ${periodText} của bạn: ${nextPayload.approvedScore} điểm - Xếp loại: ${formatRankValue(nextPayload.approvedRank)}.`,
-          link: "/schedule/report?type=PL1B",
-          metadata: { pl1bId: doc._id },
-        });
-      } catch (notiErr) {
-        console.warn("Không thể tạo thông báo duyệt PL1B:", notiErr.message);
-      }
+    // Gửi thông báo App, Email & Bot Zalo cho tất cả người dùng có liên quan khi Duyệt
+    try {
+      const periodText = formatPeriodText(period);
+      const rankText = formatRankValue(nextPayload.approvedRank);
+      const managersAndReviewer = await User.find({
+        role: { $nin: [null, ""] },
+        $or: [
+          { role: "manager" },
+          ...(doc.reviewer ? [{ _id: doc.reviewer }] : []),
+          ...(doc.submittedBy ? [{ _id: doc.submittedBy }] : []),
+        ],
+      })
+        .select("_id name email mobile zaloId emailNotifications zaloNotifications role")
+        .lean();
+
+      const relatedUsers = [...managersAndReviewer, targetUser];
+      if (req.user) relatedUsers.push(req.user);
+
+      await dispatchPhuLuc1BNotifications({
+        recipientUsers: relatedUsers,
+        bellRecipientIds: [
+          targetUser._id,
+          ...(doc.submittedBy ? [doc.submittedBy] : []),
+          ...(doc.reviewer ? [doc.reviewer] : []),
+        ],
+        senderUser: req.user,
+        targetUser,
+        action: "UPDATE_AND_APPROVE",
+        title: "Phụ lục 1B đã được duyệt",
+        message: `${req.user.name} đã duyệt Bản tự đánh giá (Phụ lục 1B) của ${targetUser.name} kỳ ${periodText}: ${nextPayload.approvedScore} điểm - Xếp loại: ${rankText}.`,
+        periodText,
+        score: nextPayload.approvedScore,
+        rankText,
+        comment: nextPayload.authorityComment,
+        pl1bId: doc._id,
+      });
+    } catch (notiErr) {
+      console.warn("Không thể gửi thông báo duyệt PL1B:", notiErr.message);
     }
 
     const populated = await populateRecord(PhuLuc1B.findById(doc._id)).lean();
@@ -838,43 +1077,41 @@ const undoApprovePhuLuc1B = async (req, res) => {
     doc.history.push(historyEntry);
     await doc.save();
 
-    // Thông báo cho cán bộ và Cấp trưởng đơn vị biết đã mở khóa để đánh giá & duyệt lại
+    // Gửi thông báo App, Email & Bot Zalo cho cán bộ, BGH & Cấp trưởng đơn vị biết đã mở khóa để đánh giá & duyệt lại
     try {
+      const deptId = targetUser.department?._id || targetUser.department;
       const recipients = await User.find({
-        _id: { $ne: req.user._id },
+        role: { $nin: [null, ""] },
         $or: [
           { _id: targetUser._id },
-          {
-            department: targetUser.department,
-            role: { $in: ["staff", "captruong"] },
-          },
+          ...(doc.reviewer ? [{ _id: doc.reviewer }] : []),
+          ...(deptId ? [{ department: deptId, role: { $in: ["staff", "captruong"] } }] : []),
         ],
       })
-        .select("_id")
+        .select("_id name email mobile zaloId emailNotifications zaloNotifications role")
         .lean();
 
-      const periodText =
-        period.periodType === "QUARTER"
-          ? `Quý ${period.quarter}/${period.year}`
-          : period.periodType === "MONTH"
-          ? `Tháng ${period.month}/${period.year}`
-          : `Năm ${period.year}`;
+      const periodText = formatPeriodText(period);
+      const rankText = formatRankValue(nextPayload.selfRank);
+      const relatedUsers = [...recipients, targetUser];
+      if (req.user) relatedUsers.push(req.user);
 
-      if (recipients.length > 0) {
-        await Notification.insertMany(
-          recipients.map((u) => ({
-            recipient: u._id,
-            sender: req.user._id,
-            type: "GENERAL",
-            title: "Phụ lục 1B đã được hoàn tác duyệt",
-            message: `${req.user.name} đã hoàn tác duyệt Bản tự đánh giá (Phụ lục 1B) của ${targetUser.name} kỳ ${periodText} để Cấp trưởng đánh giá và duyệt lại.`,
-            link: "/schedule/report?type=PL1B",
-            metadata: { pl1bId: doc._id, targetUserId: targetUser._id },
-          }))
-        );
-      }
+      await dispatchPhuLuc1BNotifications({
+        recipientUsers: relatedUsers,
+        bellRecipientIds: recipients.map((u) => u._id),
+        senderUser: req.user,
+        targetUser,
+        action: "UNDO_APPROVE",
+        title: "Phụ lục 1B đã được hoàn tác duyệt",
+        message: `${req.user.name} đã hoàn tác duyệt Bản tự đánh giá (Phụ lục 1B) của ${targetUser.name} kỳ ${periodText} để đánh giá và duyệt lại.`,
+        periodText,
+        score: nextPayload.finalTotalScore,
+        rankText,
+        comment: cleanReason,
+        pl1bId: doc._id,
+      });
     } catch (notiErr) {
-      console.warn("Không thể tạo thông báo hoàn tác duyệt PL1B:", notiErr.message);
+      console.warn("Không thể gửi thông báo hoàn tác duyệt PL1B:", notiErr.message);
     }
 
     const populated = await populateRecord(PhuLuc1B.findById(doc._id)).lean();
@@ -895,6 +1132,7 @@ const undoApprovePhuLuc1B = async (req, res) => {
 
 module.exports = {
   getPhuLuc1BRecords,
+  getPendingPhuLuc1BCount,
   saveOrSubmitPhuLuc1B,
   approvePhuLuc1B,
   undoApprovePhuLuc1B,

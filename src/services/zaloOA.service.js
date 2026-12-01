@@ -548,7 +548,7 @@ class ZaloOAService {
    * Helper: Gửi song song tin nhắn đến cá nhân (Zalo OA / Bot) và nhóm Zalo (Zalo Group)
    * Đảm bảo mỗi chat_id chỉ nhận đúng 1 tin nhắn duy nhất (chống trùng lặp 100%)
    */
-  async dispatchNotification({ recipients = [], message, eventType = 'general', groupMessage = null }) {
+  async dispatchNotification({ recipients = [], message, eventType = 'general', groupMessage = null, skipGroup = false }) {
     try {
       const config = await this.getConfig();
       
@@ -563,8 +563,8 @@ class ZaloOAService {
         sentChatIds.add(groupChatIdStr);
       }
 
-      // 2. Gửi vào Nhóm Zalo chung của cơ quan nếu được bật (Chỉ gửi 1 lần duy nhất)
-      if (config.groupNotificationsEnabled && (config.groupWebhookUrl || config.botToken)) {
+      // 2. Gửi vào Nhóm Zalo chung của cơ quan nếu được bật (trừ khi skipGroup = true)
+      if (!skipGroup && config.groupNotificationsEnabled && (config.groupWebhookUrl || config.botToken)) {
         const msgToSend = groupMessage || message;
         await this.sendMessageToGroup(msgToSend);
       }
@@ -1037,6 +1037,48 @@ class ZaloOAService {
       `Vui lòng đăng nhập hệ thống để tiếp nhận và giải quyết theo đúng hạn.`;
 
     return await this.sendMessageToUser(recipientUser.zaloId, message);
+  }
+
+  /**
+   * Gửi thông báo cá nhân qua Bot Zalo / Zalo OA cho luồng Phụ lục 1B (Gửi duyệt / Duyệt / Hoàn tác duyệt)
+   */
+  async notifyPhuLuc1B({
+    recipientUsers = [],
+    action = 'SUBMIT',
+    targetUser = {},
+    actorName = 'Cán bộ',
+    reviewerUser = null,
+    periodText = '',
+    score = 0,
+    rankText = '',
+    comment = '',
+  }) {
+    if (!Array.isArray(recipientUsers) || recipientUsers.length === 0) return;
+
+    const headerMap = {
+      SUBMIT: '📋 [PHỤ LỤC 1B - HỒ SƠ MỚI GỬI DUYỆT]',
+      UPDATE_AND_APPROVE: '✅ [PHỤ LỤC 1B - ĐÃ ĐƯỢC DUYỆT]',
+      UNDO_APPROVE: '↩️ [PHỤ LỤC 1B - HOÀN TÁC DUYỆT]',
+    };
+    const header = headerMap[action] || '📋 [THÔNG BÁO PHỤ LỤC 1B]';
+
+    const message =
+      `${header}\n` +
+      `👤 Cán bộ: ${targetUser?.name || 'Cán bộ'}\n` +
+      `📅 Kỳ đánh giá: ${periodText}\n` +
+      `📊 Điểm số: ${score} / 100 điểm\n` +
+      `🏅 Xếp loại: ${rankText}\n` +
+      (reviewerUser ? `👔 Lãnh đạo BGH duyệt: ${reviewerUser.name || ''}\n` : '') +
+      (comment ? `💬 Ghi chú/Nhận xét: ${comment}\n` : '') +
+      `✍️ Người thực hiện: ${actorName}\n` +
+      `🔗 Xem & xử lý: https://qlvb.namsaigon.edu.vn/schedule/report?type=PL1B`;
+
+    await this.dispatchNotification({
+      recipients: recipientUsers,
+      message,
+      eventType: 'taskAssign',
+      skipGroup: true,
+    });
   }
 }
 

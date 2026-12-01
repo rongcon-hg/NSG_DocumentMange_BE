@@ -139,6 +139,12 @@ const phuLuc1BSchema = new mongoose.Schema(
       type: Date,
       default: null,
     },
+    reviewer: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+      default: null,
+      index: true,
+    },
     history: {
       type: [historyItemSchema],
       default: [],
