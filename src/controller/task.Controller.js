@@ -237,29 +237,52 @@ async function isFocusAxisValid(val) {
     return false;
 }
 
+// Lấy chuỗi ngày YYYY-MM-DD theo múi giờ Việt Nam (Asia/Ho_Chi_Minh)
+function getVnDateStr(d) {
+    if (!d) return "";
+    const date = new Date(d);
+    if (isNaN(date.getTime())) return "";
+    try {
+        return new Intl.DateTimeFormat('en-CA', {
+            timeZone: 'Asia/Ho_Chi_Minh',
+            year: 'numeric',
+            month: '2-digit',
+            day: '2-digit'
+        }).format(date);
+    } catch (e) {
+        const vn = new Date(date.getTime() + 7 * 60 * 60 * 1000);
+        return vn.toISOString().slice(0, 10);
+    }
+}
+
+// Lấy mốc cuối ngày (23:59:59.999) theo giờ Việt Nam
+function getVnEndOfDayMs(d) {
+    const str = getVnDateStr(d);
+    if (!str) return NaN;
+    return new Date(`${str}T23:59:59.999+07:00`).getTime();
+}
+
 // Hàm tính số ngày làm việc bị trễ (bỏ qua Thứ Bảy và Chủ Nhật theo Phụ lục 4)
 function getWorkingDaysLate(completedDate, deadlineDate) {
     if (!completedDate || !deadlineDate) return 0;
-    const comp = new Date(completedDate);
-    const dead = new Date(deadlineDate);
-    dead.setHours(23, 59, 59, 999);
-    
-    if (comp.getTime() <= dead.getTime()) return 0;
+    const compDayStr = getVnDateStr(completedDate);
+    const deadDayStr = getVnDateStr(deadlineDate);
+    if (!compDayStr || !deadDayStr) return 0;
 
-    let cur = new Date(dead);
-    cur.setDate(cur.getDate() + 1);
-    cur.setHours(0, 0, 0, 0);
+    // Nếu hoàn thành cùng ngày hoặc trước ngày hạn chót (theo lịch Việt Nam) -> Không trễ
+    if (compDayStr <= deadDayStr) return 0;
 
-    const compEnd = new Date(comp);
-    compEnd.setHours(0, 0, 0, 0);
+    const cur = new Date(`${deadDayStr}T00:00:00.000Z`);
+    cur.setUTCDate(cur.getUTCDate() + 1);
+    const compEnd = new Date(`${compDayStr}T00:00:00.000Z`);
 
     let workingDays = 0;
     while (cur <= compEnd) {
-        const day = cur.getDay();
+        const day = cur.getUTCDay();
         if (day !== 0 && day !== 6) {
             workingDays++;
         }
-        cur.setDate(cur.getDate() + 1);
+        cur.setUTCDate(cur.getUTCDate() + 1);
     }
     return Math.max(1, workingDays);
 }
@@ -1604,12 +1627,16 @@ const evaluateTask = async (req, res) => {
         }
 
         // 4. Vượt yêu cầu về tiến độ và chất lượng (Cột 10 Phụ lục 4)
-        const endOfDayDeadline = new Date(existingTask.endDate);
-        endOfDayDeadline.setHours(23, 59, 59, 999);
-        const isCompletedBeforeDeadline = completedTime && (new Date(completedTime).getTime() < endOfDayDeadline.getTime() - 1000 * 60 * 60 * 6);
-        const effectiveIsExceeded = isExceeded !== undefined 
-            ? Boolean(isExceeded) 
-            : (isCompletedBeforeDeadline && effectiveQualityRate === 100);
+        // Công việc trễ hạn hoặc chưa hoàn thành KHÔNG BAO GIỜ được tính là vượt tiến độ
+        const compDayStr = completedTime ? getVnDateStr(completedTime) : "";
+        const deadDayStr = existingTask.endDate ? getVnDateStr(existingTask.endDate) : "";
+        const isCompletedBeforeDeadline = Boolean(compDayStr && deadDayStr && compDayStr < deadDayStr);
+        const canBeExceeded = existingTask.status === 'DONE' && workingDaysLate <= 0;
+        const effectiveIsExceeded = canBeExceeded
+            ? (isExceeded !== undefined
+                ? Boolean(isExceeded)
+                : (isCompletedBeforeDeadline && effectiveQualityRate === 100))
+            : false;
 
         // 5. Điểm thưởng đề xuất (Cột 11 Phụ lục 4)
         const effectiveBonusScore = bonusScore !== undefined ? Math.max(0, Number(bonusScore)) : (existingTask.evaluation?.bonusScore || 0);
@@ -1884,11 +1911,9 @@ const getKpiStats = async (req, res) => {
                 if (!completedTime) completedTime = task.updatedAt;
             }
 
-            // Hạn chót: 23:59:59.999 của ngày endDate
-            const endOfDayDeadline = new Date(task.endDate);
-            endOfDayDeadline.setHours(23, 59, 59, 999);
-            const deadlineTime = endOfDayDeadline.getTime();
-            
+            // Hạn chót: 23:59:59.999 của ngày endDate (giờ Việt Nam)
+            const deadlineTime = getVnEndOfDayMs(task.endDate);
+
             let isOnTime = false;
             let isLate = false;
             let isOverdue = false;
@@ -1896,17 +1921,18 @@ const getKpiStats = async (req, res) => {
 
             if (isDone) {
                 const compTime = completedTime ? new Date(completedTime).getTime() : deadlineTime;
-                if (compTime <= deadlineTime) {
+                daysLate = completedTime ? getWorkingDaysLate(completedTime, task.endDate) : 0;
+                if (daysLate <= 0 && compTime <= deadlineTime) {
                     isOnTime = true;
                     daysLate = 0;
                 } else {
                     isLate = true;
-                    daysLate = getWorkingDaysLate(compTime, deadlineTime);
+                    daysLate = Math.max(1, daysLate);
                 }
             } else {
                 if (now.getTime() > deadlineTime) {
                     isOverdue = true;
-                    daysLate = getWorkingDaysLate(now, deadlineTime);
+                    daysLate = getWorkingDaysLate(now, task.endDate);
                 }
             }
 
@@ -1964,14 +1990,14 @@ const getKpiStats = async (req, res) => {
                         subEffectiveCompletedAt = subIndivEntry.completedAt || (subEffectiveStatus === 'DONE' ? userSubtask.completedAt : null);
                     }
                     const subDone = subEffectiveStatus === 'DONE';
-                    const subDeadline = userSubtask.endDate ? new Date(userSubtask.endDate) : endOfDayDeadline;
-                    subDeadline.setHours(23, 59, 59, 999);
-                    const subDeadlineTime = subDeadline.getTime();
+                    const subDeadlineSrc = userSubtask.endDate || task.endDate;
+                    const subDeadlineTime = getVnEndOfDayMs(subDeadlineSrc);
                     const subCompTime = subEffectiveCompletedAt ? new Date(subEffectiveCompletedAt).getTime() : subDeadlineTime;
 
                     if (subDone) {
                         effectiveIsDone = true;
-                        if (subCompTime <= subDeadlineTime) {
+                        const subLateDays = subEffectiveCompletedAt ? getWorkingDaysLate(subEffectiveCompletedAt, subDeadlineSrc) : 0;
+                        if (subLateDays <= 0 && subCompTime <= subDeadlineTime) {
                             effectiveIsOnTime = true;
                             effectiveIsLate = false;
                             effectiveIsOverdue = false;
@@ -1980,13 +2006,13 @@ const getKpiStats = async (req, res) => {
                             effectiveIsOnTime = false;
                             effectiveIsLate = true;
                             effectiveIsOverdue = false;
-                            effectiveDaysLate = getWorkingDaysLate(subCompTime, subDeadlineTime);
+                            effectiveDaysLate = Math.max(1, subLateDays);
                         }
                     } else {
                         effectiveIsDone = false;
                         if (now.getTime() > subDeadlineTime) {
                             effectiveIsOverdue = true;
-                            effectiveDaysLate = getWorkingDaysLate(now, subDeadlineTime);
+                            effectiveDaysLate = getWorkingDaysLate(now, subDeadlineSrc);
                         } else {
                             effectiveDaysLate = 0;
                         }
@@ -1998,7 +2024,8 @@ const getKpiStats = async (req, res) => {
                     if (indivDone) {
                         const indivComp = userCompletedTime || completedTime || task.updatedAt || deadlineTime;
                         const indivCompTime = new Date(indivComp).getTime();
-                        if (indivCompTime <= deadlineTime) {
+                        const indivLateDays = getWorkingDaysLate(indivComp, task.endDate);
+                        if (indivLateDays <= 0 && indivCompTime <= deadlineTime) {
                             effectiveIsOnTime = true;
                             effectiveIsLate = false;
                             effectiveIsOverdue = false;
@@ -2007,12 +2034,12 @@ const getKpiStats = async (req, res) => {
                             effectiveIsOnTime = false;
                             effectiveIsLate = true;
                             effectiveIsOverdue = false;
-                            effectiveDaysLate = getWorkingDaysLate(indivCompTime, deadlineTime);
+                            effectiveDaysLate = Math.max(1, indivLateDays);
                         }
                     } else {
                         if (now.getTime() > deadlineTime) {
                             effectiveIsOverdue = true;
-                            effectiveDaysLate = getWorkingDaysLate(now, deadlineTime);
+                            effectiveDaysLate = getWorkingDaysLate(now, task.endDate);
                         } else {
                             effectiveIsOverdue = false;
                             effectiveDaysLate = 0;
@@ -2086,14 +2113,19 @@ const getKpiStats = async (req, res) => {
                     actualScore = Number((executionScore * difficultyRate).toFixed(2));
 
                     // Cột 10: Vượt yêu cầu về tiến độ/chất lượng ("X")
-                    if (userSubtask && userSubtask.evaluation && userSubtask.evaluation.isExceeded !== undefined) {
+                    // Nếu chưa hoàn thành hoặc bị trễ hạn/quá hạn -> TUYỆT ĐỐI KHÔNG BAO GIỜ tính là vượt tiến độ
+                    if (!effectiveIsDone || effectiveIsLate || effectiveIsOverdue || effectiveDaysLate > 0) {
+                        isExceeded = false;
+                    } else if (userSubtask && userSubtask.evaluation && userSubtask.evaluation.evaluatedBy && userSubtask.evaluation.isExceeded !== undefined) {
                         isExceeded = Boolean(userSubtask.evaluation.isExceeded);
-                    } else if (!userSubtask && task.evaluation && task.evaluation.isExceeded !== undefined) {
+                    } else if (!userSubtask && task.evaluation && task.evaluation.evaluatedBy && task.evaluation.isExceeded !== undefined) {
                         isExceeded = Boolean(task.evaluation.isExceeded);
-                    } else if (effectiveIsDone && effectiveDaysLate <= 0 && effectiveQualityRate === 100) {
-                        const deadlineCheck = userSubtask?.endDate ? new Date(userSubtask.endDate) : endOfDayDeadline;
-                        const compCheck = userSubtask ? (subEffectiveCompletedAt ? new Date(subEffectiveCompletedAt) : null) : (userCompletedTime ? new Date(userCompletedTime) : (completedTime ? new Date(completedTime) : null));
-                        if (compCheck && (compCheck.getTime() < deadlineCheck.getTime() - 1000 * 60 * 60 * 6)) {
+                    } else if (effectiveQualityRate === 100) {
+                        const deadlineSrc = userSubtask?.endDate || task.endDate;
+                        const compSrc = userSubtask ? subEffectiveCompletedAt : (userCompletedTime || completedTime);
+                        const compDayStr = compSrc ? getVnDateStr(compSrc) : "";
+                        const deadDayStr = deadlineSrc ? getVnDateStr(deadlineSrc) : "";
+                        if (compDayStr && deadDayStr && compDayStr < deadDayStr) {
                             isExceeded = true;
                         }
                     }
