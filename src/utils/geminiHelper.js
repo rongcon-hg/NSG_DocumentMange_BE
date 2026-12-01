@@ -1,11 +1,17 @@
 const DEFAULT_GEMINI_MODELS = [
+  "gemini-flash-latest",
+  "gemini-3-flash-preview",
+  "gemini-3.5-flash-lite",
+  "gemini-3.1-flash-lite",
+  "gemini-flash-lite-latest",
+  "gemini-3.1-flash-lite-preview",
+  "gemini-3.8-flash",
+  "gemini-3.7-flash",
+  "gemini-3.6-flash",
+  "gemini-3.5-flash",
   "gemini-2.5-flash",
   "gemini-2.5-flash-lite",
   "gemini-2.0-flash",
-  "gemini-2.0-flash-lite",
-  "gemini-flash-latest",
-  "gemini-1.5-flash",
-  "gemini-2.5-pro",
 ];
 
 /**
@@ -32,16 +38,24 @@ const fetchAvailableGeminiModels = async (apiKey) => {
           name.includes("gemini") &&
           !name.includes("embedding") &&
           !name.includes("imagen") &&
+          !name.includes("image") &&
           !name.includes("veo") &&
           !name.includes("tts") &&
-          !name.includes("audio")
+          !name.includes("audio") &&
+          !name.includes("transcribe") &&
+          !name.includes("robotics") &&
+          !name.includes("computer-use")
       );
 
-    // Ưu tiên các model flash nhanh và ổn định lên đầu
+    // Ưu tiên các model flash text ổn định lên đầu
     models.sort((a, b) => {
-      const aFlash = a.includes("flash") ? 0 : 1;
-      const bFlash = b.includes("flash") ? 0 : 1;
-      return aFlash - bFlash;
+      const score = (n) => {
+        if (n === "gemini-flash-latest" || n === "gemini-flash-lite-latest") return 0;
+        if (n.includes("flash") && !n.includes("omni")) return 1;
+        if (n.includes("flash")) return 2;
+        return 3;
+      };
+      return score(a) - score(b);
     });
     return models;
   } catch (err) {
