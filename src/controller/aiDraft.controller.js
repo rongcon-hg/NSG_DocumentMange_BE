@@ -4,7 +4,28 @@ const ChatbotConfig = require("../models/chatbotConfig.model");
 const DocumentDraft = require("../models/documentDraft.model");
 const LegalBasis = require("../models/legalBasis.model");
 const User = require("../models/user.model");
-const { DEFAULT_GEMINI_MODELS, formatGeminiErrorMessage } = require("../utils/geminiHelper");
+const {
+  GEMINI_REQUEST_OPTIONS,
+  formatGeminiErrorMessage,
+} = require("../utils/geminiHelper");
+
+/**
+ * Gọi Gemini theo danh sách model fallback với giới hạn timeout mỗi lượt
+ */
+const callGeminiWithFallback = async (genAI, contentPrompt, logTag = "AI Draft") => {
+  let lastErr = null;
+  for (const m of DEFAULT_GEMINI_MODELS) {
+    try {
+      const modelInstance = genAI.getGenerativeModel({ model: m }, GEMINI_REQUEST_OPTIONS);
+      const result = await modelInstance.generateContent(contentPrompt);
+      return result.response.text();
+    } catch (err) {
+      lastErr = err;
+      console.warn(`[${logTag}] Model ${m} gặp lỗi:`, err.message, "Đang thử model tiếp theo...");
+    }
+  }
+  throw new Error(formatGeminiErrorMessage(lastErr, "Không thể kết nối đến dịch vụ AI"));
+};
 
 const DOC_TYPE_LABELS = {
   TO_TRINH: "TỜ TRÌNH",
@@ -35,23 +56,6 @@ const generateAIDraft = async (req, res) => {
     }
 
     const genAI = new GoogleGenerativeAI(config.geminiApiKey);
-
-    // Danh sách model ưu tiên tự động fallback nếu gặp lỗi 503 (quá tải) hoặc lỗi mạng
-    const candidateModels = DEFAULT_GEMINI_MODELS;
-    const callGeminiWithFallback = async (contentPrompt) => {
-      let lastErr = null;
-      for (const m of candidateModels) {
-        try {
-          const modelInstance = genAI.getGenerativeModel({ model: m });
-          const res = await modelInstance.generateContent(contentPrompt);
-          return res.response.text();
-        } catch (err) {
-          lastErr = err;
-          console.warn(`[AI Draft] Model ${m} gặp lỗi:`, err.message, "Đang thử model tiếp theo...");
-        }
-      }
-      throw new Error(formatGeminiErrorMessage(lastErr, "Không thể kết nối đến dịch vụ AI"));
-    };
 
     const typeLabel = DOC_TYPE_LABELS[docType] || "VĂN BẢN HÀNH CHÍNH";
 
@@ -129,7 +133,7 @@ Bắt buộc dùng bảng không viền 2 cột:
 </table>
 `;
 
-    let generatedText = await callGeminiWithFallback(prompt);
+    let generatedText = await callGeminiWithFallback(genAI, prompt, "AI Draft");
 
     // Làm sạch nếu AI lỡ bọc code block markdown ```html ... ``` hoặc ``` ... ```
     generatedText = generatedText
@@ -189,21 +193,6 @@ const auditDocumentCompliance = async (req, res) => {
     }
 
     const genAI = new GoogleGenerativeAI(config.geminiApiKey);
-    const candidateModels = DEFAULT_GEMINI_MODELS;
-    const callGeminiWithFallback = async (contentPrompt) => {
-      let lastErr = null;
-      for (const m of candidateModels) {
-        try {
-          const modelInstance = genAI.getGenerativeModel({ model: m });
-          const res = await modelInstance.generateContent(contentPrompt);
-          return res.response.text();
-        } catch (err) {
-          lastErr = err;
-          console.warn(`[AI Audit] Model ${m} gặp lỗi:`, err.message, "Đang thử model tiếp theo...");
-        }
-      }
-      throw new Error(formatGeminiErrorMessage(lastErr, "Không thể kết nối đến dịch vụ AI"));
-    };
 
     const auditPrompt = `
 Bạn là chuyên gia thẩm định văn bản hành chính nhà nước và chuyên gia pháp chế pháp luật Việt Nam.
@@ -245,7 +234,7 @@ YÊU CẦU: Trả về ĐÚNG DUY NHẤT một chuỗi JSON thuần (không có 
 }
 `;
 
-    const rawOutput = (await callGeminiWithFallback(auditPrompt)).trim();
+    const rawOutput = (await callGeminiWithFallback(genAI, auditPrompt, "AI Audit")).trim();
     
     let auditData = { score: 92, issues: [], suggestions: [], legalReview: [] };
     try {
@@ -321,21 +310,6 @@ const fixDocumentCompliance = async (req, res) => {
     }
 
     const genAI = new GoogleGenerativeAI(config.geminiApiKey);
-    const candidateModels = DEFAULT_GEMINI_MODELS;
-    const callGeminiWithFallback = async (contentPrompt) => {
-      let lastErr = null;
-      for (const m of candidateModels) {
-        try {
-          const modelInstance = genAI.getGenerativeModel({ model: m });
-          const res = await modelInstance.generateContent(contentPrompt);
-          return res.response.text();
-        } catch (err) {
-          lastErr = err;
-          console.warn(`[AI Fix] Model ${m} gặp lỗi:`, err.message, "Đang thử model tiếp theo...");
-        }
-      }
-      throw new Error(formatGeminiErrorMessage(lastErr, "Không thể kết nối đến dịch vụ AI"));
-    };
 
     const fixPrompt = `
 Bạn là chuyên gia hiệu đính và chuẩn hóa thể thức văn bản hành chính theo đúng NGHỊ ĐỊNH 30/2020/NĐ-CP của Chính phủ.
@@ -383,7 +357,7 @@ QUY CÁCH ĐẦU RA:
 - Chỉ xuất DUY NHẤT mã HTML hợp lệ chuẩn bắt đầu bằng <div ...> và kết thúc bằng </div>.
 `;
 
-    let fixedHtml = (await callGeminiWithFallback(fixPrompt)).trim();
+    let fixedHtml = (await callGeminiWithFallback(genAI, fixPrompt, "AI Fix")).trim();
     fixedHtml = fixedHtml
       .replace(/^```html\s*/i, "")
       .replace(/^```markdown\s*/i, "")

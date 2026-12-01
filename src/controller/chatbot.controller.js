@@ -299,7 +299,7 @@ NGUYÊN TẮC TRẢ LỜI:
 3. Nếu mục đó có Tệp đính kèm (Drive file), BẮT BUỘC chèn đường link dạng Markdown: [Tên file](https://drive.google.com/file/d/MÃ_FILE/view) để người dùng có thể nhấp vào xem trực tiếp.
 4. Tuyệt đối không bịa đặt dữ liệu. Nếu không tìm thấy, hãy thông báo lịch sự rằng không tìm thấy kết quả phù hợp.`;
 
-    const { DEFAULT_GEMINI_MODELS } = require("../utils/geminiHelper");
+    const { GEMINI_REQUEST_OPTIONS, DEFAULT_GEMINI_MODELS } = require("../utils/geminiHelper");
     const candidateModels = Array.from(
       new Set([config.model, ...DEFAULT_GEMINI_MODELS].filter(Boolean))
     );
@@ -315,7 +315,7 @@ NGUYÊN TẮC TRẢ LỜI:
           model: modelName,
           systemInstruction,
           tools
-        });
+        }, GEMINI_REQUEST_OPTIONS);
         const currentChat = model.startChat({ history: validHistory });
         const currentResult = await currentChat.sendMessage(message);
         const currentResponse = await currentResult.response;

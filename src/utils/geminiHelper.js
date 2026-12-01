@@ -1,14 +1,16 @@
+const GEMINI_REQUEST_OPTIONS = { timeout: 25000 };
+
 const DEFAULT_GEMINI_MODELS = [
-  "gemini-flash-latest",
   "gemini-3-flash-preview",
   "gemini-3.5-flash-lite",
-  "gemini-3.1-flash-lite",
   "gemini-flash-lite-latest",
   "gemini-3.1-flash-lite-preview",
+  "gemini-3.1-flash-lite",
   "gemini-3.8-flash",
   "gemini-3.7-flash",
   "gemini-3.6-flash",
   "gemini-3.5-flash",
+  "gemini-flash-latest",
   "gemini-2.5-flash",
   "gemini-2.5-flash-lite",
   "gemini-2.0-flash",
@@ -94,6 +96,7 @@ const formatGeminiErrorMessage = (err, fallbackPrefix = "AI không thể xử l�
 };
 
 module.exports = {
+  GEMINI_REQUEST_OPTIONS,
   DEFAULT_GEMINI_MODELS,
   fetchAvailableGeminiModels,
   formatGeminiErrorMessage,

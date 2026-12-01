@@ -9,6 +9,7 @@ const { google } = require("googleapis");
 const unzipper = require("unzipper");
 const DriveConfig = require("../models/driveConfig.model");
 const {
+    GEMINI_REQUEST_OPTIONS,
     DEFAULT_GEMINI_MODELS,
     fetchAvailableGeminiModels,
     formatGeminiErrorMessage,
@@ -239,7 +240,7 @@ Hãy phân tích và trả về định dạng JSON thuần túy (không dùng m
         // Vòng lặp tự động chuyển đổi Model nếu model gặp lỗi hoặc không khả dụng
         for (const modelName of GEMINI_MODELS) {
             try {
-                const model = genAI.getGenerativeModel({ model: modelName });
+                const model = genAI.getGenerativeModel({ model: modelName }, GEMINI_REQUEST_OPTIONS);
                 const result = await model.generateContent(contents);
                 const response = await result.response;
                 responseText = response.text().trim();
@@ -257,7 +258,7 @@ Hãy phân tích và trả về định dạng JSON thuần túy (không dùng m
             const extraModels = discovered.filter((m) => !GEMINI_MODELS.includes(m));
             for (const modelName of extraModels) {
                 try {
-                    const model = genAI.getGenerativeModel({ model: modelName });
+                    const model = genAI.getGenerativeModel({ model: modelName }, GEMINI_REQUEST_OPTIONS);
                     const result = await model.generateContent(contents);
                     const response = await result.response;
                     responseText = response.text().trim();
@@ -276,7 +277,7 @@ Hãy phân tích và trả về định dạng JSON thuần túy (không dùng m
             console.warn("[AI Summarizer] Thử nghiệm lại với metadata do gửi kèm file bị quá tải...");
             for (const modelName of GEMINI_MODELS) {
                 try {
-                    const model = genAI.getGenerativeModel({ model: modelName });
+                    const model = genAI.getGenerativeModel({ model: modelName }, GEMINI_REQUEST_OPTIONS);
                     const result = await model.generateContent([prompt]);
                     const response = await result.response;
                     responseText = response.text().trim();
@@ -410,7 +411,7 @@ LƯU Ý CỰC KỲ QUAN TRỌNG:
 
         for (const modelName of GEMINI_MODELS) {
             try {
-                const model = genAI.getGenerativeModel({ model: modelName });
+                const model = genAI.getGenerativeModel({ model: modelName }, GEMINI_REQUEST_OPTIONS);
                 const result = await model.generateContent(contents);
                 const response = await result.response;
                 responseText = response.text();
@@ -429,7 +430,7 @@ LƯU Ý CỰC KỲ QUAN TRỌNG:
             const extraModels = discovered.filter((m) => !GEMINI_MODELS.includes(m));
             for (const modelName of extraModels) {
                 try {
-                    const model = genAI.getGenerativeModel({ model: modelName });
+                    const model = genAI.getGenerativeModel({ model: modelName }, GEMINI_REQUEST_OPTIONS);
                     const result = await model.generateContent(contents);
                     const response = await result.response;
                     responseText = response.text();
