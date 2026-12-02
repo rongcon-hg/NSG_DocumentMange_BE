@@ -164,9 +164,17 @@ function normalizeSubtaskItem(s, creatorId = null, existingSub = null) {
         }
     }
 
-    const baseHistory = Array.isArray(s.history)
-        ? s.history
-        : (Array.isArray(existingSub?.history) ? existingSub.history : []);
+    const rawHistory = Array.isArray(existingSub?.history)
+        ? existingSub.history
+        : (Array.isArray(s.history) ? s.history : []);
+    const baseHistory = rawHistory.map(h => ({
+        ...(h._id ? { _id: h._id } : {}),
+        action: h.action || '',
+        user: (h.user?._id || h.user || creatorId || null),
+        details: h.details || '',
+        timestamp: h.timestamp ? new Date(h.timestamp) : now
+    }));
+    const rawCreatedBy = existingSub?.createdBy || s.createdBy?._id || s.createdBy || creatorId;
 
     return {
         ...(s._id ? { _id: s._id } : (existingSub?._id ? { _id: existingSub._id } : {})),
@@ -178,7 +186,7 @@ function normalizeSubtaskItem(s, creatorId = null, existingSub = null) {
         endDate: s.endDate ? new Date(s.endDate) : (existingSub?.endDate || null),
         status: effectiveStatus,
         completedAt: effectiveStatus === 'DONE' ? (s.completedAt || existingSub?.completedAt || now) : null,
-        createdBy: existingSub?.createdBy || s.createdBy || creatorId,
+        createdBy: rawCreatedBy,
         createdAt: existingSub?.createdAt || s.createdAt || now,
         history: baseHistory,
         ...(existingSub?.evaluation ? { evaluation: existingSub.evaluation } : (s.evaluation ? { evaluation: s.evaluation } : {}))

@@ -670,26 +670,16 @@ const saveOrSubmitPhuLuc1B = async (req, res) => {
     if (validAction === "SUBMIT") {
       try {
         const deptId = targetUser.department?._id || targetUser.department;
-        const relatedQueryOr = [{ role: "manager" }];
-        if (deptId && !reviewerUser) {
-          relatedQueryOr.push({
+        let otherRelatedUsers = [];
+        // Chỉ thông báo cho Cấp trưởng đơn vị nếu chưa chọn BGH/Manager nhận duyệt, hoặc khi Cấp phó gửi lên BGH
+        if (deptId && (!reviewerUser || targetUser.role === "cappho")) {
+          otherRelatedUsers = await User.find({
             department: deptId,
             role: { $in: ["staff", "captruong"] },
-          });
-        } else if (deptId && targetUser.role === "cappho") {
-          // Cấp phó gửi BGH -> thông báo thêm cho Cấp trưởng đơn vị biết
-          relatedQueryOr.push({
-            department: deptId,
-            role: { $in: ["staff", "captruong"] },
-          });
+          })
+            .select("_id name email mobile zaloId emailNotifications zaloNotifications role")
+            .lean();
         }
-
-        const otherRelatedUsers = await User.find({
-          role: { $nin: [null, ""] },
-          $or: relatedQueryOr,
-        })
-          .select("_id name email mobile zaloId emailNotifications zaloNotifications role")
-          .lean();
 
         const relatedUsers = [...otherRelatedUsers];
         if (reviewerUser) relatedUsers.push(reviewerUser);
@@ -933,16 +923,18 @@ const approvePhuLuc1B = async (req, res) => {
     try {
       const periodText = formatPeriodText(period);
       const rankText = formatRankValue(nextPayload.approvedRank);
-      const managersAndReviewer = await User.find({
-        role: { $nin: [null, ""] },
-        $or: [
-          { role: "manager" },
-          ...(doc.reviewer ? [{ _id: doc.reviewer }] : []),
-          ...(doc.submittedBy ? [{ _id: doc.submittedBy }] : []),
-        ],
-      })
-        .select("_id name email mobile zaloId emailNotifications zaloNotifications role")
-        .lean();
+      const relatedLookupIds = [
+        ...(doc.reviewer ? [doc.reviewer] : []),
+        ...(doc.submittedBy ? [doc.submittedBy] : []),
+      ];
+      const managersAndReviewer = relatedLookupIds.length > 0
+        ? await User.find({
+            _id: { $in: relatedLookupIds },
+            role: { $nin: [null, ""] },
+          })
+            .select("_id name email mobile zaloId emailNotifications zaloNotifications role")
+            .lean()
+        : [];
 
       const relatedUsers = [...managersAndReviewer, targetUser];
       if (req.user) relatedUsers.push(req.user);
