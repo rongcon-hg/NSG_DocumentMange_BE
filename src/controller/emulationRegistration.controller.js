@@ -26,6 +26,8 @@ const isUserBGH = (user) => {
     return false;
   }
 
+  if (user.role === "bgh") return true;
+
   const deptCode = (user.department?.departmentCode || "").toUpperCase();
   const deptName = (user.department?.departmentName || "").toLowerCase();
 

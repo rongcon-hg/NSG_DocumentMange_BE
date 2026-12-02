@@ -537,7 +537,7 @@ const getTasks = async (req, res) => {
         const currentRole = currentUser?.role;
 
         // Xác định vai trò quản lý của user hiện tại
-        let isBGH = currentRole === 'admin' || currentRole === 'manager';
+        let isBGH = currentRole === 'admin' || currentRole === 'manager' || currentRole === 'bgh';
         if (currentUser && currentUser.department) {
             const userDept = await Department.findById(currentUser.department).select("departmentCode departmentName").lean();
             if (userDept) {
@@ -1610,8 +1610,8 @@ const evaluateTask = async (req, res) => {
         const currentUserId = req.user ? req.user._id : null;
         const currentUserRole = req.user ? req.user.role : null;
 
-        // Xác định phân quyền: BGH / Admin / Manager / Cấp trưởng (staff, captruong) / Cấp phó (cappho)
-        let isBGH = ['admin', 'manager'].includes(currentUserRole);
+        // Xác định phân quyền: BGH (bgh, chức vụ BGH) / Admin / Manager / Cấp trưởng (staff, captruong) / Cấp phó (cappho)
+        let isBGH = ['admin', 'manager', 'bgh'].includes(currentUserRole);
         if (req.user && req.user.department) {
             const userDept = await Department.findById(req.user.department).select("departmentCode departmentName").lean();
             if (userDept) {
@@ -1805,7 +1805,7 @@ const getKpiStats = async (req, res) => {
 
         // Lấy thông tin phòng ban & chức vụ của user hiện tại để xác định vai trò
         let userDeptCode = null;
-        let isBGH = currentRole === 'admin' || currentRole === 'manager';
+        let isBGH = currentRole === 'admin' || currentRole === 'manager' || currentRole === 'bgh';
         if (currentUser && currentUser.department) {
             const userDept = await Department.findById(currentUser.department).select("departmentCode departmentName").lean();
             if (userDept) {

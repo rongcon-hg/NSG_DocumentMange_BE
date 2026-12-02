@@ -97,7 +97,7 @@ const isManagerOrAdmin = (user) => {
  */
 const canViewQuarterlyPlan = (user) => {
   if (!user) return false;
-  if (user.role === "admin" || user.role === "manager" || user.role === "cappho") return true;
+  if (["admin", "manager", "bgh", "captruong", "staff", "cappho"].includes(user.role)) return true;
 
   const posName = (user.position?.positionName || "").toLowerCase();
   const isLeader =
@@ -131,7 +131,10 @@ const getPlanMetadata = async (req, res) => {
 
     const bghPosIds = bghPositions.map((p) => p._id);
     const bghUsers = await User.find({
-      position: { $in: bghPosIds },
+      $or: [
+        { role: "bgh" },
+        { position: { $in: bghPosIds } },
+      ],
     })
       .populate("position", "positionName positionCode")
       .select("_id name email position role")

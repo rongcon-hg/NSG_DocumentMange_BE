@@ -31,7 +31,7 @@ const getTargetLeadershipRecipients = async () => {
         u.position?.positionCode || u.position?.abbreviation || u.position?.code || ""
       ).toUpperCase();
 
-      // 1. Manager & Admin
+      // 1. Manager & Admin & Ban Giám hiệu (role 'bgh')
       if (role === "manager" || role === "admin") return true;
 
       const isFormer = posName.includes("nguyên") || posName.includes("cựu") || ["NHT", "NPHT"].includes(posCode);
@@ -39,7 +39,8 @@ const getTargetLeadershipRecipients = async () => {
       // 2. Ban Giám hiệu
       if (
         !isFormer &&
-        (deptCode === "BGH" ||
+        (role === "bgh" ||
+          deptCode === "BGH" ||
           deptName.includes("ban giám hiệu") ||
           ["HT", "QHT", "PHT"].includes(posCode) ||
           posName.includes("quyền hiệu trưởng") ||

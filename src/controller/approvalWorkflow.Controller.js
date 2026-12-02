@@ -186,13 +186,14 @@ const generateStepsForUser = async (req, res) => {
 
         // Lấy danh sách Ban Giám hiệu
         const bghDept = await Department.findOne({ departmentName: /Giám hiệu/i });
-        let bghMembers = [];
+        const bghOrConditions = [{ role: "bgh" }];
         if (bghDept) {
-            bghMembers = await User.find({ department: bghDept._id }).populate("position").lean();
+            bghOrConditions.push({ department: bghDept._id });
         }
+        let bghMembers = await User.find({ $or: bghOrConditions }).populate("position").lean();
         if (bghMembers.length === 0) {
             // Fallback nếu không có Ban Giám hiệu riêng
-            bghMembers = await User.find({ role: { $in: ["staff", "admin"] } }).populate("position").lean();
+            bghMembers = await User.find({ role: { $in: ["bgh", "staff", "admin"] } }).populate("position").lean();
         }
         const defaultBgh = bghMembers[0] || null;
 
@@ -205,8 +206,8 @@ const generateStepsForUser = async (req, res) => {
             let candidateList = [];
 
             if (stepTpl.targetType === "UNIT_LEADER") {
-                // Nếu bản thân người tạo đã là Cấp trưởng (staff) hoặc Ban Giám hiệu, có thể bỏ qua bước lãnh đạo đơn vị duyệt
-                if (creator.role === "staff" || (creator.department?.departmentName || "").includes("Ban Giám hiệu")) {
+                // Nếu bản thân người tạo đã là Cấp trưởng (staff/captruong) hoặc Ban Giám hiệu, có thể bỏ qua bước lãnh đạo đơn vị duyệt
+                if (creator.role === "staff" || creator.role === "captruong" || creator.role === "bgh" || (creator.department?.departmentName || "").includes("Ban Giám hiệu")) {
                     continue; // Bỏ qua bước cấp trưởng vì chính họ là cấp trưởng
                 }
                 assignee = defaultUnitLeader ? defaultUnitLeader._id : null;

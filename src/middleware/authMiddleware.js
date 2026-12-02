@@ -1,6 +1,6 @@
 const jwt = require("jsonwebtoken");
 const User = require("../models/user.model");
-const VALID_ROLES = ["staff", "admin", "manager", "cappho", "chuyenvien", "captruong"];
+const VALID_ROLES = ["bgh", "staff", "admin", "manager", "cappho", "chuyenvien", "captruong"];
 
 const middlewareController = {
   verifyToken: async (req, res, next) => {
@@ -76,11 +76,11 @@ const middlewareController = {
     }
   )
   },
-  // Cho phép Admin, Manager, Cấp trưởng, Cấp phó thiết lập cấu hình tuyến ký duyệt
+  // Cho phép Admin, Manager, BGH, Cấp trưởng, Cấp phó thiết lập cấu hình tuyến ký duyệt
   verifyWorkflowManager:(req, res, next) => {
     middlewareController.verifyToken(req, res, () => {
       const role = (req.user?.role || "").toLowerCase();
-      const allowedRoles = ["admin", "manager", "captruong", "cappho", "staff"];
+      const allowedRoles = ["admin", "manager", "bgh", "captruong", "cappho", "staff"];
       if (req.user && allowedRoles.includes(role)) {
         next();
       } else {

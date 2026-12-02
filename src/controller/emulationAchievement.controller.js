@@ -25,6 +25,8 @@ const isUserBGH = (user) => {
     return false;
   }
 
+  if (user.role === "bgh") return true;
+
   const deptCode = (user.department?.departmentCode || "").toUpperCase();
   const deptName = (user.department?.departmentName || "").toLowerCase();
 
@@ -47,8 +49,11 @@ const getRoleLabel = (role) => {
       return "Ban Giám hiệu";
     case "manager":
       return "Quản lý";
+    case "staff":
+    case "captruong":
     case "truong_don_vi":
       return "Cấp trưởng";
+    case "cappho":
     case "pho_don_vi":
       return "Cấp phó";
     case "chuyen_vien":

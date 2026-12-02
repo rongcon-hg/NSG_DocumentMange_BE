@@ -12,14 +12,14 @@ const { Readable } = require("stream");
 const { authorize, getOrCreateMonthFolder, sanitizeFileName } = require("./uploadfile.Controller");
 dotenv.config();
 const characters = process.env.CHARACTERS;
-const VALID_ROLES = ["staff", "manager", "cappho", "chuyenvien", "admin", "captruong"];
+const VALID_ROLES = ["bgh", "staff", "manager", "cappho", "chuyenvien", "admin", "captruong"];
 
 /**
  * Tự động xác định vai trò (role) chính xác dựa trên Chức vụ (Position)
  * - Admin giữ nguyên vai trò admin
  * - Cấp phó (PTK, PTP, PBT, PGĐ, các chức vụ có chữ 'phó'): luôn có vai trò 'cappho'
  * - Cấp trưởng (TP, TK, GD, BT, các chức vụ có chữ 'trưởng', 'giám đốc', 'bí thư đoàn'): vai trò 'staff' (hoặc 'manager' nếu là quản lý)
- * - Ban Giám hiệu (HT, PHT, QHT, hiệu trưởng): giữ 'manager' hoặc 'staff'
+ * - Ban Giám hiệu (HT, PHT, QHT, hiệu trưởng): giữ 'manager' hoặc gán vai trò riêng 'bgh'
  * - Giảng viên, Chuyên viên, Nhân viên (GV, CV, NV,...): vai trò 'chuyenvien'
  */
 const determineRoleByPosition = (posDoc, currentRole = "staff") => {
@@ -67,7 +67,7 @@ const determineRoleByPosition = (posDoc, currentRole = "staff") => {
     return currentRole === "manager" ? "manager" : "cappho";
   }
 
-  // 3. Ban Giám hiệu đương nhiệm: nếu đang là manager thì giữ manager, còn lại staff
+  // 3. Ban Giám hiệu đương nhiệm: nếu đang là manager thì giữ manager, còn lại dùng nhóm quyền riêng 'bgh'
   const isBgh =
     ["HT", "PHT", "QHT"].includes(posCode) ||
     posName.includes("quyền hiệu trưởng") ||
@@ -75,7 +75,7 @@ const determineRoleByPosition = (posDoc, currentRole = "staff") => {
     (posName.includes("hiệu trưởng") && !posName.includes("trợ lý") && !posName.includes("thư ký"));
 
   if (isBgh) {
-    return currentRole === "manager" ? "manager" : "staff";
+    return currentRole === "manager" ? "manager" : "bgh";
   }
 
   // 4. Cấp trưởng đơn vị (Trưởng phòng, Trưởng khoa, Giám đốc trung tâm, Bí thư Đoàn, Trưởng ban)
@@ -93,8 +93,8 @@ const determineRoleByPosition = (posDoc, currentRole = "staff") => {
     return currentRole === "manager" ? "manager" : "staff";
   }
 
-  // Nếu người dùng đang là manager thì giữ manager, ngược lại mặc định là chuyenvien (GV-VC)
-  if (currentRole === "manager") return "manager";
+  // Nếu người dùng đang là manager hoặc bgh thì giữ nguyên, ngược lại mặc định là chuyenvien (GV-VC)
+  if (currentRole === "manager" || currentRole === "bgh") return currentRole;
   return "chuyenvien";
 };
 

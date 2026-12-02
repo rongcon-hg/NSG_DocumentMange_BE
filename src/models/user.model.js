@@ -78,7 +78,7 @@ const userSchema = new mongoose.Schema({
     },
     role: {
         type: String,
-        enum: ["staff", "admin", "manager", "cappho", "chuyenvien", "captruong"],
+        enum: ["bgh", "staff", "admin", "manager", "cappho", "chuyenvien", "captruong"],
         default: "staff",
     },
     description: {

@@ -47,6 +47,8 @@ const checkUserIsBgh = async (userId) => {
       ["NHT", "NPHT"].includes(posCode);
     if (isFormerLeader) return false;
 
+    if (userRole === "BGH") return true;
+
     return (
       deptCode === "BGH" ||
       deptName.includes("giám hiệu") ||
@@ -1500,6 +1502,7 @@ const getVehiclePendingCounts = async (req, res) => {
     const deptName = (user?.department?.departmentName || "").toLowerCase();
     const isBgh =
       isAdminOrManager ||
+      userRole === "BGH" ||
       deptCode === "BGH" ||
       deptName.includes("giám hiệu") ||
       ["HT", "PHT", "QHT"].includes(posCode) ||

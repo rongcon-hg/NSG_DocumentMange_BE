@@ -32,8 +32,8 @@ const resolveActorPermissions = async (reqUser) => {
     return { isAdminOrManager: true, isBGH: true, isCapTruong: false, canApprove: true };
   }
 
-  let isBGH = false;
-  if (reqUser?.position) {
+  let isBGH = role === "bgh";
+  if (!isBGH && reqUser?.position) {
     const pos = await Position.findById(reqUser.position)
       .select("positionName abbreviation code")
       .lean();

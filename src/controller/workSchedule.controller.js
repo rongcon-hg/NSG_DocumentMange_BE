@@ -76,7 +76,7 @@ const checkUserRole = async (user) => {
   }
 
   const role = user.role;
-  let isBGH = false;
+  let isBGH = role === "bgh";
   let isHieuTruong = false;
   let isPhoHieuTruong = false;
   const isAdmin = role === "admin";

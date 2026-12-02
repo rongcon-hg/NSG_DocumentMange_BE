@@ -87,9 +87,14 @@ const isUserMaiAnhThy = (user) => {
 // === Helper: Check User Role BGH ===
 const isUserBGH = (user) => {
   if (!user) return false;
+  const posName = user.position?.positionName?.toLowerCase() || "";
+  const posCode = (user.position?.positionCode || user.position?.code || user.position?.abbreviation || "").toUpperCase();
+  if (posName.includes("nguyên") || posName.includes("cựu") || ["NHT", "NPHT"].includes(posCode)) {
+    return false;
+  }
+  if (user.role === "bgh") return true;
   if (user.department?.departmentCode === "BGH") return true;
   if (user.departmentName?.toUpperCase().includes("BAN GIÁM HIỆU")) return true;
-  const posName = user.position?.positionName?.toLowerCase() || "";
   if (posName.includes("hiệu trưởng") || posName.includes("phó hiệu trưởng")) return true;
   return false;
 };
