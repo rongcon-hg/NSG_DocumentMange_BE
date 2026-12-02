@@ -139,7 +139,7 @@ const executeMeetingReminders = async () => {
           console.error(`[MeetingReminder] Lỗi tạo thông báo in-app ${meeting._id}:`, notifErr.message);
         }
 
-        // C. Gửi thông báo đẩy WebPush
+        // C. Gửi thông báo đẩy WebPush & Bot Zalo
         try {
           await sendPushToUsers(userList, {
             title: notifTitle,
@@ -148,6 +148,26 @@ const executeMeetingReminders = async () => {
           });
         } catch (pushErr) {
           console.error(`[MeetingReminder] Lỗi gửi Push cho cuộc họp ${meeting._id}:`, pushErr.message);
+        }
+
+        try {
+          const zaloOAService = require("../services/zaloOA.service");
+          const statusVi =
+            reminderType === "1_day"
+              ? "Nhắc lịch họp (Còn 1 ngày)"
+              : reminderType === "30_min"
+              ? "Sắp đến giờ họp (Còn 30 phút)"
+              : "Cuộc họp đang bắt đầu";
+          await zaloOAService.notifyMeeting({
+            title: meeting.title,
+            timeStr: `${timeStr} ${dateStr}`,
+            location: meeting.location || "",
+            statusText: statusVi,
+            recipientUsers: userList,
+            meetingId: meeting._id,
+          });
+        } catch (zErr) {
+          console.error(`[MeetingReminder] Lỗi gửi Bot Zalo cho cuộc họp ${meeting._id}:`, zErr.message);
         }
       }
 

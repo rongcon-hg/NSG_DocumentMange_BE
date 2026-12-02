@@ -147,6 +147,22 @@ const createApprovalDocument = async (req, res) => {
             .populate("department", "departmentName departmentCode")
             .populate("signSteps.assignee", "name email avatar position");
 
+        try {
+            const firstStep = formattedSteps[0];
+            if (firstStep && firstStep.assignee && String(firstStep.assignee) !== String(userId)) {
+                const zaloOAService = require("../services/zaloOA.service");
+                zaloOAService.notifyApprovalDocument({
+                    title: newDoc.title,
+                    statusText: `Hồ sơ trình ký số mới cần xử lý (Bước 1: ${firstStep.roleLabel || 'Ký duyệt'})`,
+                    actorName: populated?.creator?.name || req.user?.name || 'Cán bộ',
+                    creatorName: populated?.creator?.name || '',
+                    recipientUsers: [firstStep.assignee],
+                }).catch(e => console.warn("Zalo createApprovalDocument err:", e.message));
+            }
+        } catch (zErr) {
+            console.warn("Zalo approval create err:", zErr.message);
+        }
+
         res.status(201).json({
             success: true,
             message: "Tạo hồ sơ trình ký thành công",
@@ -520,6 +536,43 @@ const signAndApproveStep = async (req, res) => {
             .populate("creator", "name email avatar")
             .populate("signSteps.assignee", "name email avatar position");
 
+        try {
+            const zaloOAService = require("../services/zaloOA.service");
+            const actorName = req.user?.name || currentStep?.assigneeName || "Lãnh đạo";
+            if (doc.status === "APPROVED") {
+                const recIds = [
+                    doc.creator,
+                    ...(doc.signSteps || []).map(s => s.assignee),
+                ].filter(id => id && String(id) !== String(userId));
+                if (recIds.length > 0) {
+                    zaloOAService.notifyApprovalDocument({
+                        title: doc.title,
+                        creatorName: updated?.creator?.name || "",
+                        statusText: "Đã phê duyệt & ký hoàn tất tất cả các bước ✅",
+                        actorName,
+                        notes: comment || "",
+                        recipientUsers: recIds,
+                    }).catch(() => {});
+                }
+            } else {
+                const nextStep = doc.signSteps.find(s => s.stepIndex === doc.currentStepIndex);
+                const recIds = [
+                    nextStep?.assignee,
+                    doc.creator,
+                ].filter(id => id && String(id) !== String(userId));
+                if (recIds.length > 0) {
+                    zaloOAService.notifyApprovalDocument({
+                        title: doc.title,
+                        creatorName: updated?.creator?.name || "",
+                        statusText: `Đã duyệt bước ${currentStep.stepIndex}, chuyển tiếp bước ${doc.currentStepIndex} (${nextStep?.roleLabel || "Ký duyệt"})`,
+                        actorName,
+                        notes: comment || "",
+                        recipientUsers: recIds,
+                    }).catch(() => {});
+                }
+            }
+        } catch (_) {}
+
         res.status(200).json({
             success: true,
             message: doc.status === "APPROVED" ? "Hồ sơ đã được phê duyệt và ký hoàn tất!" : "Đã duyệt và chuyển tiếp bước tiếp theo",
@@ -562,6 +615,23 @@ const rejectApprovalDocument = async (req, res) => {
         doc.rejectedBy = userId;
 
         await doc.save();
+
+        try {
+            const zaloOAService = require("../services/zaloOA.service");
+            const recIds = [
+                doc.creator,
+                ...(doc.signSteps || []).filter(s => s.stepIndex < doc.currentStepIndex).map(s => s.assignee),
+            ].filter(id => id && String(id) !== String(userId));
+            if (recIds.length > 0) {
+                zaloOAService.notifyApprovalDocument({
+                    title: doc.title,
+                    statusText: `Hồ sơ bị từ chối ở bước ${currentStep.stepIndex}`,
+                    actorName: req.user?.name || "Người duyệt",
+                    notes: reason,
+                    recipientUsers: recIds,
+                }).catch(() => {});
+            }
+        } catch (_) {}
 
         res.status(200).json({
             success: true,
@@ -746,6 +816,25 @@ const issueApprovalDocument = async (req, res) => {
         const updated = await ApprovalDocument.findById(doc._id)
             .populate("creator", "name email avatar")
             .populate("signSteps.assignee", "name email avatar position");
+
+        try {
+            const zaloOAService = require("../services/zaloOA.service");
+            const actorName = req.user?.name || "Văn thư / Quản lý";
+            const recIds = [
+                doc.creator,
+                ...(doc.signSteps || []).map(s => s.assignee),
+            ].filter(id => id && String(id) !== String(userId));
+            if (recIds.length > 0) {
+                zaloOAService.notifyApprovalDocument({
+                    title: doc.title,
+                    creatorName: updated?.creator?.name || "",
+                    statusText: `Đã vào số ban hành: ${issuedNumber} ✅`,
+                    actorName,
+                    notes: note || "",
+                    recipientUsers: recIds,
+                }).catch(() => {});
+            }
+        } catch (_) {}
 
         res.status(200).json({
             success: true,

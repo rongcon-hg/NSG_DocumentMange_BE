@@ -267,13 +267,26 @@ const executeQuarterlyPlanReminders = async () => {
             await Notification.insertMany(notifDocs);
             notifCreatedCount += notifDocs.length;
 
-            // Gửi Web Push Notification tức thì đến trình duyệt/PWA
+            // Gửi Web Push Notification tức thì đến trình duyệt/PWA & Bot Zalo
             const recipientIds = recipients.map((u) => u._id);
             sendPushToUsers(recipientIds, {
               title: notifTitle,
               body: item.taskContent,
               url: "/schedule/quarterly-plan",
             }).catch((pErr) => console.error("[QUARTERLY PLAN CRON] Push Notify Error:", pErr));
+
+            try {
+              const zaloOAService = require("../services/zaloOA.service");
+              zaloOAService.notifyQuarterlyPlan({
+                title: item.taskContent,
+                planName,
+                deadlineStr: item.expectedDeadline ? toVietnamDateString(item.expectedDeadline) : "",
+                statusText: notifTitle,
+                details: notifMessage,
+                recipientUsers: recipients,
+                eventType: "quarterlyPlan",
+              }).catch(() => {});
+            } catch (_) {}
           } catch (nErr) {
             console.error(`[QUARTERLY PLAN CRON] Lỗi tạo thông báo chuông:`, nErr.message);
           }

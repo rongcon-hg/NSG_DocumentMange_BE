@@ -220,7 +220,7 @@ const createComment = async (req, res) => {
 
             await Notification.insertMany(notificationsToInsert);
 
-            // Gửi Web Push Notification tức thời
+            // Gửi Web Push Notification tức thời & Bot Zalo cho người liên quan
             try {
               const { sendPushToUsers } = require("../service/webPush.service");
               sendPushToUsers(taskRecipientIds, {
@@ -231,6 +231,17 @@ const createComment = async (req, res) => {
             } catch (pushErr) {
               console.error("WebPush invocation error in comment:", pushErr);
             }
+
+            try {
+              zaloOAService.notifyComment({
+                senderName,
+                targetType: "Task",
+                targetTitle: task.title,
+                contentPreview: content.substring(0, 120),
+                recipientUsers: taskRecipientIds,
+                link: `https://qlvb.namsaigon.edu.vn/schedule?taskId=${task._id}`,
+              }).catch(() => {});
+            } catch (_) {}
           }
         }
       } catch (taskNotifErr) {

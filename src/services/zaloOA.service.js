@@ -545,6 +545,40 @@ class ZaloOAService {
   }
 
   /**
+   * Chuẩn hóa & tự động nạp thông tin zaloId / mobile / zaloNotifications cho danh sách người nhận (hỗ trợ cả ID hoặc User object chưa populate đủ field)
+   */
+  async resolveRecipients(recipientsOrIds = []) {
+    if (!Array.isArray(recipientsOrIds) || recipientsOrIds.length === 0) return [];
+    const directMap = new Map();
+    const idsToFetch = new Set();
+
+    for (const item of recipientsOrIds) {
+      if (!item) continue;
+      if (typeof item === 'object' && item._id && item.zaloId !== undefined) {
+        directMap.set(String(item._id), item);
+      } else {
+        const id = item?._id || item;
+        if (id && /^[0-9a-fA-F]{24}$/.test(String(id))) {
+          idsToFetch.add(String(id));
+        } else if (typeof item === 'object' && (item.zaloId || item.mobile)) {
+          directMap.set(String(item.zaloId || item.mobile), item);
+        }
+      }
+    }
+
+    if (idsToFetch.size > 0) {
+      const fetched = await User.find({ _id: { $in: Array.from(idsToFetch) } })
+        .select('_id name email mobile zaloId zaloNotifications')
+        .lean();
+      fetched.forEach((u) => {
+        if (u && u._id) directMap.set(String(u._id), u);
+      });
+    }
+
+    return Array.from(directMap.values());
+  }
+
+  /**
    * Helper: Gửi song song tin nhắn đến cá nhân (Zalo OA / Bot) và nhóm Zalo (Zalo Group)
    * Đảm bảo mỗi chat_id chỉ nhận đúng 1 tin nhắn duy nhất (chống trùng lặp 100%)
    */
@@ -556,6 +590,8 @@ class ZaloOAService {
       if (config.notificationEvents && config.notificationEvents[eventType] === false) {
         return;
       }
+
+      recipients = await this.resolveRecipients(recipients);
 
       const sentChatIds = new Set();
       const groupChatIdStr = String(config.groupChatId || '').trim();
@@ -707,20 +743,41 @@ class ZaloOAService {
   }
 
   /**
-   * 2. Thông báo Văn bản trình ký / Xét duyệt văn bản
+   * 2. Thông báo Văn bản trình ký / Xét duyệt văn bản (/getAllRepliedDoc)
    */
-  async notifyDocReview({ docTitle, docCode, drafterName, status, notes = '', recipientUsers = [] }) {
-    const msg = `[HỆ THỐNG VĂN PHÒNG SỐ - TRÌNH KÝ & XÉT DUYỆT]\n` +
+  async notifyDocReview({ docTitle, docCode, drafterName, status, notes = '', recipientUsers = [], link = 'https://qlvb.namsaigon.edu.vn/getAllRepliedDoc' }) {
+    const msg = `[HỆ THỐNG VĂN PHÒNG SỐ - TRÌNH KÝ VĂN BẢN]\n` +
       `📄 Văn bản: "${docTitle}" (${docCode || 'Văn bản trình ký'})\n` +
       `👤 Người trình ký: ${drafterName || 'Cán bộ'}\n` +
       `📋 Trạng thái: ${status}\n` +
-      (notes ? `💬 Ý kiến / Nhận xét: "${notes}"\n` : '') +
-      `🔗 Xem chi tiết: https://qlvb.namsaigon.edu.vn/getAllRepliedDoc`;
+      (notes ? `💬 Ý kiến / Ghi chú: "${notes}"\n` : '') +
+      `🔗 Xem chi tiết: ${link}`;
 
     return await this.dispatchNotification({
       recipients: recipientUsers,
       message: msg,
       eventType: 'docReview',
+      skipGroup: true,
+    });
+  }
+
+  /**
+   * 2b. Thông báo Luồng Trình ký số (/approval)
+   */
+  async notifyApprovalDocument({ title, statusText, actorName = '', creatorName = '', notes = '', recipientUsers = [] }) {
+    const msg = `[HỆ THỐNG VĂN PHÒNG SỐ - TRÌNH KÝ SỐ]\n` +
+      `📄 Hồ sơ: "${title || 'Hồ sơ trình ký'}"\n` +
+      (creatorName ? `👤 Người tạo: ${creatorName}\n` : '') +
+      `📋 Trạng thái: ${statusText}\n` +
+      (actorName ? `✍️ Người xử lý: ${actorName}\n` : '') +
+      (notes ? `💬 Ghi chú/Lý do: "${notes}"\n` : '') +
+      `🔗 Xem & xử lý: https://qlvb.namsaigon.edu.vn/approval`;
+
+    return await this.dispatchNotification({
+      recipients: recipientUsers,
+      message: msg,
+      eventType: 'docReview',
+      skipGroup: true,
     });
   }
 
@@ -1007,20 +1064,190 @@ class ZaloOAService {
    */
   async notifyMention({ senderName, recipientUser, targetType, targetTitle, contentPreview }) {
     if (!recipientUser) return;
-    
-    // Kiểm tra cấu hình nhận thông báo của user
-    if (recipientUser.zaloNotifications && !recipientUser.zaloNotifications.enabled) return;
-    if (recipientUser.zaloNotifications && recipientUser.zaloNotifications.mention === false) return;
 
-    if (!recipientUser.zaloId) return;
-
+    const link = targetType === 'Document'
+      ? 'https://qlvb.namsaigon.edu.vn/documents/ReceivedDocumentList'
+      : 'https://qlvb.namsaigon.edu.vn/schedule';
     const message = `[HỆ THỐNG QLVB - THÔNG BÁO THẢO LUẬN]\n` +
       `Đồng chí ${senderName} đã nhắc tên bạn trong thảo luận ${targetType === 'Task' ? 'công việc' : 'văn bản'}:\n` +
       `📌 "${targetTitle || 'Tài liệu'}"\n` +
-      `💬 Nội dung: "${contentPreview}"\n\n` +
-      `Vui lòng truy cập hệ thống QLVB Nam Sài Gòn để xem chi tiết và phản hồi.`;
+      `💬 Nội dung: "${contentPreview}"\n` +
+      `🔗 Xem & phản hồi: ${link}`;
 
-    return await this.sendMessageToUser(recipientUser.zaloId, message);
+    return await this.dispatchNotification({
+      recipients: [recipientUser],
+      message,
+      eventType: 'mention',
+      skipGroup: true,
+    });
+  }
+
+  /**
+   * Gửi thông báo cập nhật Công việc / Công việc con / Đánh giá KPI
+   */
+  async notifyTaskEvent({ title, statusText, actorName = 'Hệ thống', deadline = '', details = '', recipientUsers = [], taskId = '', eventType = 'taskAssign' }) {
+    if (!Array.isArray(recipientUsers) || recipientUsers.length === 0) return;
+    const link = taskId
+      ? `https://qlvb.namsaigon.edu.vn/schedule?taskId=${taskId}`
+      : 'https://qlvb.namsaigon.edu.vn/schedule/inprogress';
+    const message = `[HỆ THỐNG VĂN PHÒNG SỐ - CÔNG VIỆC]\n` +
+      `📌 Công việc: "${title || 'Công việc'}"\n` +
+      `📋 Cập nhật: ${statusText}\n` +
+      `👤 Người thực hiện: ${actorName}\n` +
+      (deadline ? `⏰ Hạn hoàn thành: ${deadline}\n` : '') +
+      (details ? `📝 Chi tiết: ${String(details).slice(0, 450)}\n` : '') +
+      `🔗 Xem chi tiết: ${link}`;
+
+    return await this.dispatchNotification({
+      recipients: recipientUsers,
+      message,
+      eventType,
+      skipGroup: true,
+    });
+  }
+
+  /**
+   * Thông báo Phòng họp số (Thư mời, cập nhật, trạng thái, nhắc lịch họp)
+   */
+  async notifyMeeting({ title, timeStr = '', location = '', statusText = 'Thư mời họp mới', actorName = '', recipientUsers = [], meetingId = '' }) {
+    if (!Array.isArray(recipientUsers) || recipientUsers.length === 0) return;
+    const link = meetingId
+      ? `https://qlvb.namsaigon.edu.vn/meetings/${meetingId}`
+      : 'https://qlvb.namsaigon.edu.vn/meetings';
+    const message = `[HỆ THỐNG VĂN PHÒNG SỐ - PHÒNG HỌP SỐ]\n` +
+      `🏛️ Cuộc họp: "${title || 'Phiên họp'}"\n` +
+      `📋 Thông báo: ${statusText}\n` +
+      (timeStr ? `⏰ Thời gian: ${timeStr}\n` : '') +
+      (location ? `📍 Địa điểm: ${location}\n` : '') +
+      (actorName ? `👤 Người cập nhật: ${actorName}\n` : '') +
+      `🔗 Vào phòng họp: ${link}`;
+
+    return await this.dispatchNotification({
+      recipients: recipientUsers,
+      message,
+      eventType: 'meeting',
+      skipGroup: true,
+    });
+  }
+
+  /**
+   * Thông báo Hồ sơ trực tuyến
+   */
+  async notifyOnlineRecord({ title, categoryName = '', applicantName = '', statusText, actorName = '', notes = '', recipientUsers = [] }) {
+    if (!Array.isArray(recipientUsers) || recipientUsers.length === 0) return;
+    const message = `[HỆ THỐNG VĂN PHÒNG SỐ - HỒ SƠ TRỰC TUYẾN]\n` +
+      `📁 Hồ sơ: "${title || 'Hồ sơ trực tuyến'}"${categoryName ? ` (${categoryName})` : ''}\n` +
+      (applicantName ? `👤 Người nộp: ${applicantName}\n` : '') +
+      `📋 Trạng thái: ${statusText}\n` +
+      (actorName ? `✍️ Người xử lý: ${actorName}\n` : '') +
+      (notes ? `💬 Ý kiến/Ghi chú: "${notes}"\n` : '') +
+      `🔗 Xem chi tiết: https://qlvb.namsaigon.edu.vn/online-records/list`;
+
+    return await this.dispatchNotification({
+      recipients: recipientUsers,
+      message,
+      eventType: 'onlineRecord',
+      skipGroup: true,
+    });
+  }
+
+  /**
+   * Thông báo Học tập & Bồi dưỡng
+   */
+  async notifyTraining({ courseName, year = '', targetName = '', statusText, actorName = '', notes = '', recipientUsers = [], link = 'https://qlvb.namsaigon.edu.vn/training/list' }) {
+    if (!Array.isArray(recipientUsers) || recipientUsers.length === 0) return;
+    const message = `[HỆ THỐNG VĂN PHÒNG SỐ - HỌC TẬP & BỒI DƯỠNG]\n` +
+      `🎓 Khóa bồi dưỡng: "${courseName || 'Kế hoạch bồi dưỡng'}"${year ? ` (${year})` : ''}\n` +
+      (targetName ? `👤 Cán bộ: ${targetName}\n` : '') +
+      `📋 Trạng thái: ${statusText}\n` +
+      (actorName ? `✍️ Người thực hiện: ${actorName}\n` : '') +
+      (notes ? `💬 Ghi chú: "${notes}"\n` : '') +
+      `🔗 Xem chi tiết: ${link}`;
+
+    return await this.dispatchNotification({
+      recipients: recipientUsers,
+      message,
+      eventType: 'training',
+      skipGroup: true,
+    });
+  }
+
+  /**
+   * Thông báo Kế hoạch công tác quý (phân công mới / đồng bộ / nhắc hạn)
+   */
+  async notifyQuarterlyPlan({ title, planName = '', deadlineStr = '', statusText, actorName = '', details = '', recipientUsers = [], eventType = 'quarterlyPlan' }) {
+    if (!Array.isArray(recipientUsers) || recipientUsers.length === 0) return;
+    const message = `[HỆ THỐNG VĂN PHÒNG SỐ - KẾ HOẠCH QUÝ]\n` +
+      (planName ? `📅 Kế hoạch: ${planName}\n` : '') +
+      `📌 Nhiệm vụ: "${title || 'Nhiệm vụ kế hoạch quý'}"\n` +
+      `📋 Thông báo: ${statusText}\n` +
+      (deadlineStr ? `⏰ Hạn hoàn thành: ${deadlineStr}\n` : '') +
+      (actorName ? `👤 Người cập nhật: ${actorName}\n` : '') +
+      (details ? `📝 Chi tiết: ${String(details).slice(0, 350)}\n` : '') +
+      `🔗 Xem kế hoạch: https://qlvb.namsaigon.edu.vn/schedule/quarterly-plan`;
+
+    return await this.dispatchNotification({
+      recipients: recipientUsers,
+      message,
+      eventType,
+      skipGroup: true,
+    });
+  }
+
+  /**
+   * Thông báo bình luận / trao đổi mới cho người liên quan
+   */
+  async notifyComment({ senderName, targetType = 'Task', targetTitle = '', contentPreview = '', recipientUsers = [], link = 'https://qlvb.namsaigon.edu.vn/schedule' }) {
+    if (!Array.isArray(recipientUsers) || recipientUsers.length === 0) return;
+    const message = `[HỆ THỐNG VĂN PHÒNG SỐ - TRAO ĐỔI MỚI]\n` +
+      `💬 ${senderName} vừa gửi ý kiến trong ${targetType === 'Document' ? 'văn bản' : 'công việc'} "${targetTitle}":\n` +
+      `"${contentPreview}"\n` +
+      `🔗 Xem & phản hồi: ${link}`;
+
+    return await this.dispatchNotification({
+      recipients: recipientUsers,
+      message,
+      eventType: 'mention',
+      skipGroup: true,
+    });
+  }
+
+  /**
+   * Thông báo Tin nhắn trực tiếp cá nhân
+   */
+  async notifyDirectMessage({ senderName, contentPreview = '', recipientUsers = [] }) {
+    if (!Array.isArray(recipientUsers) || recipientUsers.length === 0) return;
+    const message = `[HỆ THỐNG VĂN PHÒNG SỐ - TIN NHẮN MỚI]\n` +
+      `✉️ ${senderName} vừa gửi tin nhắn cho bạn:\n` +
+      `"${contentPreview}"\n` +
+      `🔗 Truy cập hệ thống để trả lời: https://qlvb.namsaigon.edu.vn`;
+
+    return await this.dispatchNotification({
+      recipients: recipientUsers,
+      message,
+      eventType: 'directMessage',
+      skipGroup: true,
+    });
+  }
+
+  /**
+   * Thông báo Bàn giao công việc & văn bản
+   */
+  async notifyHandover({ fromName, toName, taskCount = 0, docCount = 0, reason = '', actorName = '', recipientUsers = [] }) {
+    if (!Array.isArray(recipientUsers) || recipientUsers.length === 0) return;
+    const message = `[HỆ THỐNG VĂN PHÒNG SỐ - BÀN GIAO NHIỆM VỤ]\n` +
+      `🔄 Chuyển giao từ: ${fromName} ➔ ${toName}\n` +
+      `📊 Khối lượng: ${taskCount} công việc và ${docCount} văn bản\n` +
+      (reason ? `💬 Lý do: ${reason}\n` : '') +
+      (actorName ? `✍️ Người thực hiện: ${actorName}\n` : '') +
+      `🔗 Kiểm tra nhiệm vụ: https://qlvb.namsaigon.edu.vn/schedule`;
+
+    return await this.dispatchNotification({
+      recipients: recipientUsers,
+      message,
+      eventType: 'handover',
+      skipGroup: true,
+    });
   }
 
   /**

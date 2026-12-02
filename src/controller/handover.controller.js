@@ -191,6 +191,20 @@ const executeHandover = async (req, res) => {
 
     await log.save();
 
+    try {
+      const zaloOAService = require("../services/zaloOA.service");
+      const actorName = req.user?.name || fromUser.name || "Quản trị";
+      zaloOAService.notifyHandover({
+        fromName: fromUser.name,
+        toName: toUser.name,
+        taskCount: transferredTasks.length,
+        docCount: transferredDocs.length,
+        reason: reason || "Bàn giao nhiệm vụ công việc",
+        actorName,
+        recipientUsers: [toUserId, fromUserId],
+      }).catch((e) => console.warn("Zalo handover err:", e.message));
+    } catch (_) {}
+
     res.status(200).json({
       success: true,
       message: `Đã bàn giao thành công ${transferredTasks.length} công việc và ${transferredDocs.length} văn bản sang cho ${toUser.name}!`,

@@ -1512,6 +1512,21 @@ const updateTask = async (req, res) => {
                         url: `/schedule?taskId=${populatedTask._id}`,
                     }).catch(err => console.error("Error sending push in updateTask:", err));
                 } catch (pushErr) {}
+
+                try {
+                    const zaloOAService = require('../services/zaloOA.service');
+                    const statusViMap = { TODO: 'Chưa làm', IN_PROGRESS: 'Đang làm', DONE: 'Hoàn thành' };
+                    const deadlineStr = populatedTask.endDate ? new Date(populatedTask.endDate).toLocaleDateString('vi-VN') : '';
+                    zaloOAService.notifyTaskEvent({
+                        title: populatedTask.title,
+                        statusText: statusChanged ? `Chuyển trạng thái: ${statusViMap[populatedTask.status] || populatedTask.status}` : notifTitle,
+                        actorName: updaterName,
+                        deadline: deadlineStr,
+                        details: details.replace(/\n/g, '; '),
+                        recipientUsers: notifyRecipients,
+                        taskId: populatedTask._id,
+                    }).catch(() => {});
+                } catch (_) {}
             }
         } catch (emailErr) {
             console.error("Lỗi gửi email/thông báo cập nhật task:", emailErr);
@@ -1735,6 +1750,18 @@ const evaluateTask = async (req, res) => {
             const { sendTaskNotificationEmail } = require('../service/NodeMailer.service/email');
             if (uniqueUsers.length > 0) {
                 sendTaskNotificationEmail(uniqueUsers, populatedTask, 'evaluated');
+                const evalRecipients = uniqueUsers.filter(u => String(u._id) !== String(currentUserId));
+                if (evalRecipients.length > 0) {
+                    const zaloOAService = require('../services/zaloOA.service');
+                    zaloOAService.notifyTaskEvent({
+                        title: populatedTask.title,
+                        statusText: `Đã đánh giá KPI: ${calculatedScore}/100 điểm`,
+                        actorName: req.user?.name || 'Cấp quản lý',
+                        details: `Kết quả ${effectiveQualityRate}%, Tiến độ ${effectiveProgressRate}%${feedback ? ` | Nhận xét: ${feedback}` : ''}`,
+                        recipientUsers: evalRecipients,
+                        taskId: populatedTask._id,
+                    }).catch(() => {});
+                }
             }
         } catch (emailErr) {
             console.error("Lỗi gửi email đánh giá task:", emailErr);
@@ -2577,6 +2604,17 @@ const addSubtask = async (req, res) => {
                     }
                 }));
                 await Notification.insertMany(notifs);
+                try {
+                    const zaloOAService = require('../services/zaloOA.service');
+                    zaloOAService.notifyTaskEvent({
+                        title: existingTask.title,
+                        statusText: `Phân công việc con mới: "${newSubtask.title}"`,
+                        actorName: creatorName,
+                        deadline: newSubtask.endDate ? new Date(newSubtask.endDate).toLocaleDateString('vi-VN') : '',
+                        recipientUsers: notifyIds,
+                        taskId: existingTask._id,
+                    }).catch(() => {});
+                } catch (_) {}
             }
         } catch (notifyErr) {
             console.error("Lỗi tạo thông báo khi thêm việc con:", notifyErr);
@@ -3006,6 +3044,17 @@ const updateSubtask = async (req, res) => {
                     }));
 
                     await Notification.insertMany(notificationsToInsert);
+                    try {
+                        const zaloOAService = require('../services/zaloOA.service');
+                        zaloOAService.notifyTaskEvent({
+                            title: existingTask.title,
+                            statusText: titleStr,
+                            actorName: performerName,
+                            details: msgStr,
+                            recipientUsers: recipientIds,
+                            taskId: existingTask._id,
+                        }).catch(() => {});
+                    } catch (_) {}
                 }
             } catch (notifyErr) {
                 console.error("Lỗi tạo thông báo khi hoàn thành việc con:", notifyErr);
@@ -3164,6 +3213,15 @@ const bulkCreateTasks = async (req, res) => {
                     metadata: { count: createdTasks.length, creatorName }
                 }));
                 await Notification.insertMany(notifs);
+                try {
+                    const zaloOAService = require('../services/zaloOA.service');
+                    zaloOAService.notifyTaskEvent({
+                        title: `Đợt giao ${createdTasks.length} công việc mới (Import Excel)`,
+                        statusText: `Bạn được phân công trong ${createdTasks.length} công việc mới`,
+                        actorName: creatorName,
+                        recipientUsers: Array.from(allAssignedRecipients),
+                    }).catch(() => {});
+                } catch (_) {}
             } catch (notifErr) {
                 console.error("Lỗi tạo thông báo bulkCreateTasks:", notifErr);
             }

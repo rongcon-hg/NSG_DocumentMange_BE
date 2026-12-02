@@ -387,11 +387,22 @@ const createRecord = async (req, res) => {
             await Notification.insertMany(notifs);
           }
 
-          // 2. Gửi email
+          // 2. Gửi email & Bot Zalo
           const recipientUserDocs = await User.find({ _id: { $in: recipients } }).select(
-            "name email emailNotifications role"
+            "name email emailNotifications mobile zaloId zaloNotifications role"
           );
           await sendOnlineRecordSubmitEmail(recipientUserDocs, newRecord, senderName);
+          try {
+            const zaloOAService = require("../services/zaloOA.service");
+            zaloOAService.notifyOnlineRecord({
+              title: newRecord.title,
+              categoryName: categoryDoc.name,
+              applicantName: senderName,
+              statusText: "Hồ sơ mới gửi chờ xử lý",
+              actorName: senderName,
+              recipientUsers: recipientUserDocs,
+            }).catch(() => {});
+          } catch (_) {}
         }
       } catch (mailErr) {
         console.error("Lỗi gửi thông báo / email hồ sơ trực tuyến mới:", mailErr);
@@ -607,9 +618,9 @@ const reviewRecord = async (req, res) => {
             isPopupShown: false,
           });
 
-          // 2. Email thông báo cho người nộp
+          // 2. Email & Bot Zalo thông báo cho người nộp
           const senderUser = await User.findById(record.sender).select(
-            "name email emailNotifications role"
+            "name email emailNotifications mobile zaloId zaloNotifications role"
           );
           if (senderUser) {
             await sendOnlineRecordStatusEmail(
@@ -620,6 +631,17 @@ const reviewRecord = async (req, res) => {
               reviewerName,
               reviewerRole === "manager" || reviewerRole === "admin" ? "Quản lý hệ thống" : "Người nhận"
             );
+            try {
+              const zaloOAService = require("../services/zaloOA.service");
+              zaloOAService.notifyOnlineRecord({
+                title: record.title,
+                applicantName: senderUser.name,
+                statusText: `Hồ sơ ${statusTextMap[status] || statusMap[status] || "được cập nhật"}`,
+                actorName: reviewerName,
+                notes: reviewOpinion || "",
+                recipientUsers: [senderUser],
+              }).catch(() => {});
+            } catch (_) {}
           }
         }
       } catch (notifyErr) {
@@ -776,12 +798,29 @@ const forwardRecord = async (req, res) => {
           });
         }
 
-        // 3. Gửi email thông báo cho người nhận mới
+        // 3. Gửi email & Bot Zalo thông báo cho người nhận mới và người nộp
         await sendOnlineRecordSubmitEmail(
           newRecipientUsers,
           record,
           `${record.fullName} (Chuyển tiếp bởi ${actorName})`
         );
+        try {
+          const zaloOAService = require("../services/zaloOA.service");
+          const recIds = [
+            ...(newRecipientIds || []),
+            ...(record.sender ? [record.sender] : []),
+          ].filter(id => id && String(id) !== String(currentUserId));
+          if (recIds.length > 0) {
+            zaloOAService.notifyOnlineRecord({
+              title: record.title,
+              applicantName: record.fullName || "",
+              statusText: `Chuyển tiếp xử lý sang: ${newRecipientNames.join(", ")}`,
+              actorName,
+              notes: forwardNote || "",
+              recipientUsers: recIds,
+            }).catch(() => {});
+          }
+        } catch (_) {}
       } catch (err) {
         console.error("Lỗi gửi thông báo forwardRecord:", err);
       }

@@ -529,6 +529,17 @@ const createPlanItem = async (req, res) => {
           body: `${creatorName} đã giao bạn nhiệm vụ: "${populatedTask.title}" trong Kế hoạch quý.`,
           url: `/schedule?taskId=${populatedTask._id}`,
         }).catch((e) => console.error("Push notify error:", e));
+
+        try {
+          const zaloOAService = require("../services/zaloOA.service");
+          zaloOAService.notifyQuarterlyPlan({
+            title: populatedTask.title,
+            deadlineStr: populatedTask.endDate ? new Date(populatedTask.endDate).toLocaleDateString("vi-VN") : "",
+            statusText: "Phân công nhiệm vụ mới từ Kế hoạch quý",
+            actorName: creatorName,
+            recipientUsers: notifTargetIds,
+          }).catch(() => {});
+        } catch (_) {}
       }
     } catch (taskErr) {
       console.error("Lỗi tự động tạo Task từ Kế hoạch quý:", taskErr);
@@ -817,6 +828,26 @@ const updatePlanItem = async (req, res) => {
             item.createdTaskId = linkedTask._id;
             await item.save();
           }
+
+          try {
+            const actorIdStr = req.user?._id ? String(req.user._id) : "";
+            const targetIds = Array.from(new Set([
+              ...((linkedTask.assignees || []).map((id) => id.toString())),
+              ...((linkedTask.collaborators || []).map((id) => id.toString())),
+            ])).filter((id) => id && id !== actorIdStr);
+            if (targetIds.length > 0) {
+              const zaloOAService = require("../services/zaloOA.service");
+              zaloOAService.notifyQuarterlyPlan({
+                title: linkedTask.title || item.taskContent,
+                planName: planTitle,
+                deadlineStr: linkedTask.endDate ? new Date(linkedTask.endDate).toLocaleDateString("vi-VN") : "",
+                statusText: "Cập nhật nhiệm vụ từ Kế hoạch quý",
+                actorName: req.user?.name || "Lãnh đạo",
+                details: changes.join("; "),
+                recipientUsers: targetIds,
+              }).catch(() => {});
+            }
+          } catch (_) {}
         }
       }
     } catch (syncErr) {

@@ -334,6 +334,22 @@ const createRegistrations = async (req, res) => {
           createdRecords,
           creatorName
         );
+        try {
+          const zaloOAService = require("../services/zaloOA.service");
+          const recList = Array.from(recipientMap.values()).filter(
+            (u) => u && String(u._id) !== String(creatorId)
+          );
+          if (recList.length > 0 && createdRecords[0]) {
+            zaloOAService.notifyTraining({
+              courseName: createdRecords[0].trainingContent,
+              year: createdRecords[0].year,
+              targetName: createdRecords.map((r) => r.userName).filter(Boolean).join(", "),
+              statusText: `Đăng ký mới (${createdRecords.length} hồ sơ)`,
+              actorName: creatorName,
+              recipientUsers: recList,
+            }).catch(() => {});
+          }
+        } catch (_) {}
       } catch (notifyErr) {
         console.error("Lỗi gửi thông báo / email đăng ký bồi dưỡng:", notifyErr);
       }
@@ -736,10 +752,10 @@ const reviewRegistration = async (req, res) => {
           await Notification.insertMany(notifs);
         }
 
-        // 2. Email thông báo
+        // 2. Email & Bot Zalo thông báo
         if (recipientIds.size > 0) {
           const emailUsers = await User.find({ _id: { $in: Array.from(recipientIds) } }).select(
-            "_id name email emailNotifications role"
+            "_id name email emailNotifications mobile zaloId zaloNotifications role"
           );
           await sendTrainingStatusEmail(
             emailUsers,
@@ -749,6 +765,18 @@ const reviewRegistration = async (req, res) => {
             req.user.name,
             isMaiAnhThy ? "Xét duyệt (Mai Anh Thy)" : req.user.role
           );
+          try {
+            const zaloOAService = require("../services/zaloOA.service");
+            zaloOAService.notifyTraining({
+              courseName: record.trainingContent,
+              year: record.year,
+              targetName: record.userName,
+              statusText: status === "APPROVED" ? "Đã được phê duyệt ✅" : "Bị từ chối ❌",
+              actorName: req.user.name,
+              notes: note || "",
+              recipientUsers: emailUsers,
+            }).catch(() => {});
+          } catch (_) {}
         }
       } catch (notifyErr) {
         console.error("Lỗi gửi thông báo / email xét duyệt bồi dưỡng:", notifyErr);
@@ -945,6 +973,22 @@ const reportResult = async (req, res) => {
           req.user.name,
           req.user.role
         );
+        try {
+          const zaloOAService = require("../services/zaloOA.service");
+          const recUsers = Array.from(recipientMap.values());
+          if (recUsers.length > 0) {
+            zaloOAService.notifyTraining({
+              courseName: record.trainingContent,
+              year: record.year,
+              targetName: record.userName,
+              statusText: isAttended ? "Đã báo cáo kết quả hoàn thành bồi dưỡng" : "Báo cáo không tham gia học",
+              actorName: req.user.name,
+              notes: isAttended ? (record.reportResult?.resultDetails || "") : (record.reportResult?.notAttendedReason || ""),
+              recipientUsers: recUsers,
+              link: "https://qlvb.namsaigon.edu.vn/training/result-report",
+            }).catch(() => {});
+          }
+        } catch (_) {}
       } catch (notifyErr) {
         console.error("Lỗi gửi thông báo / email báo cáo kết quả:", notifyErr);
       }

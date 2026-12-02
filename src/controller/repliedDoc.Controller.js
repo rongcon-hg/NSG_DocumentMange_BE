@@ -210,6 +210,42 @@ const replyDoc = async (req, res) => {
         });
 
         await newReplyDoc.save();
+
+        // Gửi thông báo Bot Zalo cho tất cả người nhận & cá nhân đại diện liên quan khi trình ký mới
+        (async () => {
+          try {
+            const docPop = await RepliedDoc.findById(newReplyDoc._id)
+              .populate({ path: 'replyBy', select: 'name' })
+              .populate({ path: 'docVariant', select: 'docVariantName' })
+              .populate({ path: 'repliedDoc', select: 'docCode docNum shortDescription sentBy' })
+              .lean();
+            const docCodeStr = docPop?.repliedDoc
+              ? `${docPop.repliedDoc.docNum || ''}/${docPop.repliedDoc.docCode || ''}`.replace(/^\/|\/$/g, '')
+              : (docPop?.docVariant?.docVariantName || 'Văn bản trình ký');
+            const repUserIds = (validatedRepresentFor || [])
+              .filter(r => r.representForType === 'User' && r.representForId)
+              .map(r => r.representForId.toString());
+            const relatedRecipientIds = Array.from(new Set([
+              ...finalRecipientIds,
+              ...repUserIds,
+              ...(docPop?.repliedDoc?.sentBy ? [docPop.repliedDoc.sentBy.toString()] : []),
+            ])).filter(id => id !== String(replyBy));
+
+            if (relatedRecipientIds.length > 0) {
+              await zaloOAService.notifyDocReview({
+                docTitle: shortDescription || docPop?.repliedDoc?.shortDescription || 'Văn bản trình ký',
+                docCode: docCodeStr,
+                drafterName: docPop?.replyBy?.name || req.user?.name || 'Cán bộ',
+                status: 'Mới trình ký (Chờ tiếp nhận)',
+                notes: '',
+                recipientUsers: relatedRecipientIds,
+              });
+            }
+          } catch (zErr) {
+            console.warn('Zalo notifyDocReview on replyDoc error:', zErr.message);
+          }
+        })();
+
         res.status(201).json({ message: "ReplyDoc created successfully" });
 
     } catch (error) {
@@ -260,6 +296,8 @@ const updateReplyDocStatus = async (req, res) => {
       try {
         const fullDoc = await RepliedDoc.findById(repliedDocId)
           .populate({ path: 'replyBy', select: 'name email mobile emailNotifications zaloId zaloNotifications' })
+          .populate({ path: 'reviewer', select: 'name email mobile emailNotifications zaloId zaloNotifications' })
+          .populate({ path: 'intendedRecipient', select: 'name email mobile emailNotifications zaloId zaloNotifications' })
           .populate({ path: 'docVariant', select: 'docVariantName' })
           .populate({ 
             path: 'repliedDoc', 
@@ -270,16 +308,30 @@ const updateReplyDocStatus = async (req, res) => {
           const actionType = newStatus === 'approved' ? 'managerAccept' : 'managerReject';
           const notes = req.body.rejectionReason || "Không có";
           const actorName = req.user ? req.user.name : "Manager";
+          const actorIdStr = req.user?._id ? String(req.user._id) : '';
           
           const recipients = [];
           if (fullDoc.replyBy) recipients.push(fullDoc.replyBy);
-          // Gửi thêm cho người tạo văn bản gốc nếu muốn, nhưng chủ yếu là gửi cho người trình ký (replyBy)
           if (fullDoc.repliedDoc && fullDoc.repliedDoc.sentBy && fullDoc.repliedDoc.sentBy._id.toString() !== fullDoc.replyBy?._id.toString()) {
              recipients.push(fullDoc.repliedDoc.sentBy);
           }
 
+          const zaloRecMap = new Map();
+          recipients.forEach(u => { if (u?._id) zaloRecMap.set(String(u._id), u); });
+          if (fullDoc.reviewer?._id && String(fullDoc.reviewer._id) !== actorIdStr) {
+            zaloRecMap.set(String(fullDoc.reviewer._id), fullDoc.reviewer);
+          }
+          if (Array.isArray(fullDoc.intendedRecipient)) {
+            fullDoc.intendedRecipient.forEach(u => {
+              if (u?._id && String(u._id) !== actorIdStr) zaloRecMap.set(String(u._id), u);
+            });
+          }
+          const zaloRecipients = Array.from(zaloRecMap.values());
+
           if (recipients.length > 0) {
             await sendReviewNotificationEmail(recipients, fullDoc, actionType, notes, actorName);
+          }
+          if (zaloRecipients.length > 0) {
             const docCodeStr = fullDoc.repliedDoc
               ? `${fullDoc.repliedDoc.docNum || ''}/${fullDoc.repliedDoc.docCode || ''}`.replace(/^\/|\/$/g, '')
               : (fullDoc.docVariant?.docVariantName || 'Văn bản trình ký');
@@ -289,7 +341,7 @@ const updateReplyDocStatus = async (req, res) => {
               drafterName: fullDoc.replyBy?.name || 'Cán bộ',
               status: newStatus === 'approved' ? `Quản lý đã tiếp nhận (${actorName})` : `Quản lý từ chối (${actorName})`,
               notes: newStatus === 'rejected' ? notes : '',
-              recipientUsers: recipients
+              recipientUsers: zaloRecipients
             }).catch((zErr) => console.warn('Zalo notifyDocReview error:', zErr.message));
           }
         }
@@ -509,7 +561,39 @@ const updateRepliedDoc = async (req, res) => {
   
       existingDoc.status = "pending";
       await existingDoc.save();
-  
+
+      // Gửi thông báo Bot Zalo cho người nhận khi cập nhật lại hồ sơ trình ký
+      (async () => {
+        try {
+          const fullDoc = await RepliedDoc.findById(repliedDocId)
+            .populate({ path: 'replyBy', select: 'name' })
+            .populate({ path: 'docVariant', select: 'docVariantName' })
+            .populate({ path: 'repliedDoc', select: 'docCode docNum shortDescription sentBy' })
+            .lean();
+          const actorIdStr = req.user?._id ? String(req.user._id) : '';
+          const recIds = Array.from(new Set([
+            ...((fullDoc?.intendedRecipient || []).map(id => id.toString())),
+            ...(fullDoc?.reviewer ? [fullDoc.reviewer.toString()] : []),
+            ...(fullDoc?.repliedDoc?.sentBy ? [fullDoc.repliedDoc.sentBy.toString()] : []),
+          ])).filter(id => id && id !== actorIdStr);
+          if (recIds.length > 0) {
+            const docCodeStr = fullDoc?.repliedDoc
+              ? `${fullDoc.repliedDoc.docNum || ''}/${fullDoc.repliedDoc.docCode || ''}`.replace(/^\/|\/$/g, '')
+              : (fullDoc?.docVariant?.docVariantName || 'Văn bản trình ký');
+            await zaloOAService.notifyDocReview({
+              docTitle: fullDoc?.shortDescription || fullDoc?.repliedDoc?.shortDescription || 'Văn bản trình ký',
+              docCode: docCodeStr,
+              drafterName: fullDoc?.replyBy?.name || req.user?.name || 'Cán bộ',
+              status: 'Đã cập nhật hồ sơ trình ký (Chờ tiếp nhận lại)',
+              notes: '',
+              recipientUsers: recIds,
+            });
+          }
+        } catch (zErr) {
+          console.warn('Zalo notifyDocReview on updateRepliedDoc error:', zErr.message);
+        }
+      })();
+
       res.status(200).json({
         message: "Replied document updated successfully!",
         document: existingDoc,
@@ -860,17 +944,26 @@ const sentToReview = async (req, res) => {
         });
       if (fullDoc && fullDoc.reviewer) {
         const actorName = req.user ? req.user.name : "";
+        const actorIdStr = req.user?._id ? String(req.user._id) : "";
         await sendReviewNotificationEmail([fullDoc.reviewer], fullDoc, 'submitToBGH', '', actorName);
         const docCodeStr = fullDoc.repliedDoc
           ? `${fullDoc.repliedDoc.docNum || ''}/${fullDoc.repliedDoc.docCode || ''}`.replace(/^\/|\/$/g, '')
           : (fullDoc.docVariant?.docVariantName || 'Văn bản trình ký');
+        const zaloRecMap = new Map();
+        zaloRecMap.set(String(fullDoc.reviewer._id), fullDoc.reviewer);
+        if (fullDoc.replyBy?._id && String(fullDoc.replyBy._id) !== actorIdStr) {
+          zaloRecMap.set(String(fullDoc.replyBy._id), fullDoc.replyBy);
+        }
+        if (fullDoc.repliedDoc?.sentBy?._id && String(fullDoc.repliedDoc.sentBy._id) !== actorIdStr) {
+          zaloRecMap.set(String(fullDoc.repliedDoc.sentBy._id), fullDoc.repliedDoc.sentBy);
+        }
         zaloOAService.notifyDocReview({
           docTitle: fullDoc.shortDescription || fullDoc.repliedDoc?.shortDescription || 'Văn bản trình ký',
           docCode: docCodeStr,
           drafterName: fullDoc.replyBy?.name || 'Cán bộ',
           status: `Trình Ban Giám hiệu xét duyệt (${fullDoc.reviewer.name || 'BGH'})`,
           notes: '',
-          recipientUsers: [fullDoc.reviewer]
+          recipientUsers: Array.from(zaloRecMap.values())
         }).catch((zErr) => console.warn('Zalo notifyDocReview error:', zErr.message));
       }
     } catch (err) {
@@ -1003,6 +1096,7 @@ const reviewerAction = async (req, res) => {
       try {
         const fullDoc = await RepliedDoc.findById(id)
           .populate({ path: 'replyBy', select: 'name email mobile emailNotifications zaloId zaloNotifications' })
+          .populate({ path: 'intendedRecipient', select: 'name email mobile emailNotifications zaloId zaloNotifications' })
           .populate({ path: 'docVariant', select: 'docVariantName' })
           .populate({ 
             path: 'repliedDoc', 
@@ -1010,13 +1104,27 @@ const reviewerAction = async (req, res) => {
             populate: { path: 'sentBy', select: 'name email mobile emailNotifications zaloId zaloNotifications' } 
           });
         if (fullDoc) {
+          const actorIdStr = req.user?._id ? String(req.user._id) : '';
           const recipients = [];
           if (fullDoc.replyBy) recipients.push(fullDoc.replyBy);
           if (fullDoc.repliedDoc && fullDoc.repliedDoc.sentBy) recipients.push(fullDoc.repliedDoc.sentBy);
+
+          const zaloRecMap = new Map();
+          recipients.forEach(u => { if (u?._id) zaloRecMap.set(String(u._id), u); });
+          if (Array.isArray(fullDoc.intendedRecipient)) {
+            fullDoc.intendedRecipient.forEach(u => {
+              if (u?._id && String(u._id) !== actorIdStr) zaloRecMap.set(String(u._id), u);
+            });
+          }
+          const zaloRecipients = Array.from(zaloRecMap.values());
+
           if (recipients.length > 0) {
             const actorName = req.user ? req.user.name : "BGH";
             const emailAction = action === "rejectedByReviewer" ? 'bghReject' : 'bghApprove';
             await sendReviewNotificationEmail(recipients, fullDoc, emailAction, reviewerNotes, actorName);
+          }
+          if (zaloRecipients.length > 0) {
+            const actorName = req.user ? req.user.name : "BGH";
             const docCodeStr = fullDoc.repliedDoc
               ? `${fullDoc.repliedDoc.docNum || ''}/${fullDoc.repliedDoc.docCode || ''}`.replace(/^\/|\/$/g, '')
               : (fullDoc.docVariant?.docVariantName || 'Văn bản trình ký');
@@ -1026,7 +1134,7 @@ const reviewerAction = async (req, res) => {
               drafterName: fullDoc.replyBy?.name || 'Cán bộ',
               status: action === "approvedByReviewer" ? `Ban Giám hiệu đã phê duyệt (${actorName})` : `Ban Giám hiệu từ chối (${actorName})`,
               notes: reviewerNotes || '',
-              recipientUsers: recipients
+              recipientUsers: zaloRecipients
             }).catch((zErr) => console.warn('Zalo notifyDocReview error:', zErr.message));
           }
         }

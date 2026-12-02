@@ -1274,6 +1274,31 @@ async function updateDocument(req, res) {
 
       const { syncCalendarForDocument } = require("../service/Notification.service");
       await syncCalendarForDocument(existingDocument);
+
+      if (req.body.historyAction === "Forwarded" && req.body.forwardedUsers) {
+        try {
+          const fUsers = typeof req.body.forwardedUsers === "string" ? JSON.parse(req.body.forwardedUsers) : req.body.forwardedUsers;
+          const fIds = Array.isArray(fUsers) ? fUsers.map(String).filter(Boolean) : [];
+          if (fIds.length > 0) {
+            const zaloOAService = require("../services/zaloOA.service");
+            const fullDocCode = (existingDocument.docNum && existingDocument.docCode)
+              ? `${existingDocument.docNum}/${existingDocument.docCode}`
+              : (existingDocument.docNum || existingDocument.docCode || "Văn bản");
+            const actorName = req.user?.name || req.body.historyActorName || "Cán bộ";
+            const forwardMsg = `[HỆ THỐNG VĂN PHÒNG SỐ - CHUYỂN TIẾP VĂN BẢN]\n` +
+              `📄 Văn bản: ${fullDocCode} - "${existingDocument.shortDescription || 'Văn bản xử lý'}"\n` +
+              `👤 Người chuyển tiếp: ${actorName}\n` +
+              (req.body.historyNote ? `💬 Ghi chú: "${req.body.historyNote}"\n` : '') +
+              `🔗 Xem văn bản: https://qlvb.namsaigon.edu.vn/documents/ReceivedDocumentList`;
+            zaloOAService.dispatchNotification({
+              recipients: fIds,
+              message: forwardMsg,
+              eventType: "docNew",
+              skipGroup: true,
+            }).catch(() => {});
+          }
+        } catch (_) {}
+      }
   
       res.status(200).json({
         message: "Document updated successfully!",

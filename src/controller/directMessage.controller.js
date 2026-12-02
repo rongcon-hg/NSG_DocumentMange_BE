@@ -40,6 +40,15 @@ const sendMessage = async (req, res) => {
       .populate("sender", "name avatar role")
       .populate("recipient", "name avatar role");
 
+    try {
+      const zaloOAService = require("../services/zaloOA.service");
+      zaloOAService.notifyDirectMessage({
+        senderName: populated?.sender?.name || req.user?.name || "Đồng nghiệp",
+        contentPreview: content.trim().slice(0, 120),
+        recipientUsers: [recipientId],
+      }).catch((e) => console.warn("Zalo directMessage err:", e.message));
+    } catch (_) {}
+
     return res.status(201).json({
       success: true,
       message: "Đã gửi tin nhắn thành công",

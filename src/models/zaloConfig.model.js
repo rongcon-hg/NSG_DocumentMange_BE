@@ -28,12 +28,19 @@ const zaloConfigSchema = new mongoose.Schema({
   notificationEvents: {
     docNew: { type: Boolean, default: true },          // Có văn bản đến mới
     docReview: { type: Boolean, default: true },       // Có văn bản trình ký / BGH duyệt
-    taskAssign: { type: Boolean, default: true },      // Giao công việc mới
+    taskAssign: { type: Boolean, default: true },      // Giao công việc mới & cập nhật công việc
     taskDeadline: { type: Boolean, default: true },    // Cảnh báo công việc sắp hết hạn / quá hạn
     workSchedule: { type: Boolean, default: true },    // Ban hành lịch công tác tuần mới
     emulation: { type: Boolean, default: true },       // Đề nghị & xét duyệt thi đua khen thưởng
     legalBasis: { type: Boolean, default: true },      // Thông báo căn cứ pháp luật có hiệu lực / hết hiệu lực
-    mention: { type: Boolean, default: true },         // Nhắc tên @mention trong thảo luận
+    mention: { type: Boolean, default: true },         // Nhắc tên @mention & trao đổi thảo luận
+    vehicle: { type: Boolean, default: true },         // Đăng ký & điều phối xe công tác
+    meeting: { type: Boolean, default: true },         // Phòng họp số & lịch họp
+    onlineRecord: { type: Boolean, default: true },    // Hồ sơ trực tuyến
+    training: { type: Boolean, default: true },        // Học tập & bồi dưỡng
+    quarterlyPlan: { type: Boolean, default: true },   // Kế hoạch công tác quý
+    directMessage: { type: Boolean, default: true },   // Tin nhắn trao đổi cá nhân
+    handover: { type: Boolean, default: true },        // Bàn giao công việc & văn bản
   },
 
   templateIds: {

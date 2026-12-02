@@ -85,7 +85,12 @@ const updateZaloConfig = async (req, res) => {
     if (groupWebhookUrl !== undefined) config.groupWebhookUrl = groupWebhookUrl;
     if (groupChatId !== undefined) config.groupChatId = groupChatId;
     if (groupNotificationsEnabled !== undefined) config.groupNotificationsEnabled = groupNotificationsEnabled;
-    if (notificationEvents) config.notificationEvents = { ...config.notificationEvents, ...notificationEvents };
+    if (notificationEvents) {
+      const existingEvents = typeof config.notificationEvents?.toObject === 'function'
+        ? config.notificationEvents.toObject()
+        : (config.notificationEvents || {});
+      config.notificationEvents = { ...existingEvents, ...notificationEvents };
+    }
 
     let tokenWarning = null;
     // Nếu người dùng nhập refresh token mới nhưng không nhập kèm accessToken trực tiếp, thử refresh ngay để lấy access token
@@ -99,6 +104,7 @@ const updateZaloConfig = async (req, res) => {
     }
 
     await config.save();
+    await zaloOAService.getConfig(true);
 
     return res.json({
       success: true,
@@ -220,6 +226,7 @@ const handleZaloWebhook = async (req, res) => {
     const config = await zaloOAService.getConfig();
     await zaloOAService.processBotUpdateItem(event, config);
     await config.save();
+    await zaloOAService.getConfig(true);
 
     // Phản hồi ngay 200 OK cho Zalo Platform
     res.status(200).json({ error: 0, message: 'Success' });

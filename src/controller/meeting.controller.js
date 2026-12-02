@@ -288,6 +288,19 @@ const createMeeting = async (req, res) => {
             body: `Thời gian: ${new Date(startTime).toLocaleString("vi-VN")} - ${newMeeting.location}`,
             url: `/meetings/${newMeeting._id}`,
           }).catch((e) => console.error("Push Error on Meeting invite:", e));
+
+          try {
+            const zaloOAService = require("../services/zaloOA.service");
+            zaloOAService.notifyMeeting({
+              title: newMeeting.title,
+              timeStr: new Date(startTime).toLocaleString("vi-VN"),
+              location: newMeeting.location || "",
+              statusText: "Thư mời họp mới",
+              actorName: req.user?.name || "",
+              recipientUsers: notifRecipientIds,
+              meetingId: newMeeting._id,
+            }).catch(() => {});
+          } catch (_) {}
         }
       } catch (err) {
         console.error("Error sending meeting notifications:", err);
@@ -441,6 +454,26 @@ const updateMeeting = async (req, res) => {
       .populate("department", "departmentName")
       .populate("createdBy", "name email");
 
+    try {
+      const mObj = updatedMeeting || meeting;
+      const actorIdStr = req.user?._id ? String(req.user._id) : "";
+      const attIds = (mObj.attendees || [])
+        .map((a) => a?.user?._id || a?.user)
+        .filter((uid) => uid && String(uid) !== actorIdStr);
+      if (attIds.length > 0) {
+        const zaloOAService = require("../services/zaloOA.service");
+        zaloOAService.notifyMeeting({
+          title: mObj.title,
+          timeStr: mObj.startTime ? new Date(mObj.startTime).toLocaleString("vi-VN") : "",
+          location: mObj.location || "",
+          statusText: "Thông tin / lịch họp đã được cập nhật",
+          actorName: req.user?.name || "",
+          recipientUsers: attIds,
+          meetingId: mObj._id,
+        }).catch(() => {});
+      }
+    } catch (_) {}
+
     return res.status(200).json({
       success: true,
       message: "Cập nhật phiên họp thành công!",
@@ -481,6 +514,31 @@ const updateMeetingStatus = async (req, res) => {
     }
 
     await meeting.save();
+
+    try {
+      const statusTextMap = {
+        PREPARING: "Đang chuẩn bị",
+        IN_PROGRESS: "Phiên họp đã bắt đầu",
+        CONCLUDED: "Phiên họp đã bế mạc / kết luận",
+        CANCELLED: "Phiên họp đã bị hủy",
+      };
+      const actorIdStr = req.user?._id ? String(req.user._id) : "";
+      const attIds = (meeting.attendees || [])
+        .map((a) => a?.user?._id || a?.user)
+        .filter((id) => id && String(id) !== actorIdStr);
+      if (attIds.length > 0) {
+        const zaloOAService = require("../services/zaloOA.service");
+        zaloOAService.notifyMeeting({
+          title: meeting.title,
+          timeStr: meeting.startTime ? new Date(meeting.startTime).toLocaleString("vi-VN") : "",
+          location: meeting.location || "",
+          statusText: statusTextMap[status] || status,
+          actorName: req.user?.name || "",
+          recipientUsers: attIds,
+          meetingId: meeting._id,
+        }).catch(() => {});
+      }
+    } catch (_) {}
 
     return res.status(200).json({
       success: true,
