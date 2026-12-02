@@ -404,6 +404,7 @@ const getPendingPhuLuc1BCount = async (req, res) => {
       count,
       pendingReviewCount,
       unreadNotifCount,
+      canApprove: perms.canApprove,
       pendingList,
     });
   } catch (error) {
@@ -1153,9 +1154,48 @@ const undoApprovePhuLuc1B = async (req, res) => {
   }
 };
 
+/**
+ * POST /api/pl1b/mark-read
+ * Đánh dấu tất cả thông báo liên quan Phụ lục 1B của người dùng hiện tại là đã đọc
+ */
+const markPhuLuc1BNotificationsRead = async (req, res) => {
+  try {
+    const result = await Notification.updateMany(
+      {
+        recipient: req.user._id,
+        isRead: false,
+        $or: [
+          { link: { $regex: /pl1b/i } },
+          { "metadata.pl1bId": { $exists: true, $ne: null } },
+        ],
+      },
+      {
+        $set: {
+          isRead: true,
+          isPopupShown: true,
+          readAt: new Date(),
+        },
+      }
+    );
+
+    return res.status(200).json({
+      success: true,
+      modifiedCount: result?.modifiedCount || 0,
+    });
+  } catch (error) {
+    console.error("Lỗi markPhuLuc1BNotificationsRead:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Lỗi khi đánh dấu đã đọc thông báo Phụ lục 1B",
+      error: error.message,
+    });
+  }
+};
+
 module.exports = {
   getPhuLuc1BRecords,
   getPendingPhuLuc1BCount,
+  markPhuLuc1BNotificationsRead,
   saveOrSubmitPhuLuc1B,
   approvePhuLuc1B,
   undoApprovePhuLuc1B,
