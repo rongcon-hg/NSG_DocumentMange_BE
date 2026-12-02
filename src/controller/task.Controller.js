@@ -1056,11 +1056,54 @@ const updateTask = async (req, res) => {
         // Chuẩn hóa & ghi nhận lịch sử chi tiết thay đổi công việc con (trước khi kiểm tra trạng thái DONE của việc lớn)
         if (updates.subtasks && Array.isArray(updates.subtasks)) {
             const oldSubs = Array.isArray(existingTask.subtasks) ? existingTask.subtasks : [];
+            const isStrictAdminManager = ['admin', 'manager'].includes(currentUserRole);
             if (existingTask.status === 'DONE' && updates.subtasks.length > oldSubs.length) {
                 return res.status(400).json({
                     success: false,
                     message: "Công việc đã hoàn thành, không thể thêm công việc con mới."
                 });
+            }
+
+            // Kiểm tra quyền xóa công việc con & sửa người thực hiện công việc con
+            const incomingSubIds = new Set(
+                updates.subtasks.filter(s => s && s._id).map(s => String(s._id))
+            );
+            const hasDeletedSubtask = oldSubs.some(os => os._id && !incomingSubIds.has(String(os._id)));
+            if (hasDeletedSubtask && !isCreator && !isStrictAdminManager) {
+                return res.status(403).json({
+                    success: false,
+                    message: "Chỉ người tạo công việc hoặc Manager mới có quyền xóa công việc con."
+                });
+            }
+
+            for (const rawSub of updates.subtasks) {
+                if (!rawSub || !rawSub.title || !String(rawSub.title).trim()) continue;
+                const existingSub = rawSub._id ? existingTask.subtasks.id(rawSub._id) : null;
+                if (!existingSub) {
+                    if (!isCreator && !isStrictAdminManager && !isAssignee) {
+                        return res.status(403).json({
+                            success: false,
+                            message: "Bạn không có quyền thêm công việc con mới."
+                        });
+                    }
+                } else {
+                    const oldSubIds = getSubtaskAssigneeIds(existingSub);
+                    const nextSubIds = getSubtaskAssigneeIds(rawSub);
+                    const removedMembers = oldSubIds.filter(id => !nextSubIds.includes(id));
+                    const addedMembers = nextSubIds.filter(id => !oldSubIds.includes(id));
+                    if (removedMembers.length > 0 && !isCreator && !isStrictAdminManager) {
+                        return res.status(403).json({
+                            success: false,
+                            message: "Chỉ người tạo công việc hoặc Manager mới có quyền xóa người thực hiện khỏi công việc con."
+                        });
+                    }
+                    if (addedMembers.length > 0 && !isCreator && !isStrictAdminManager && !isAssignee) {
+                        return res.status(403).json({
+                            success: false,
+                            message: "Bạn không có quyền thêm hoặc thay đổi người thực hiện công việc con."
+                        });
+                    }
+                }
             }
 
             const statusLabels = { 'TODO': 'Chưa làm', 'IN_PROGRESS': 'Đang làm', 'DONE': 'Hoàn thành' };
@@ -2416,9 +2459,10 @@ const deleteTask = async (req, res) => {
         }
         
         const requestUserId = req.user ? req.user._id.toString() : null;
+        const isStrictManager = ['admin', 'manager'].includes(req.user?.role || '');
         const taskCreatorId = (existingTask.createdBy?._id || existingTask.createdBy).toString();
-        if (requestUserId && taskCreatorId !== requestUserId) {
-            return res.status(403).json({ success: false, message: "Chỉ người tạo công việc mới có quyền xóa công việc này." });
+        if (requestUserId && taskCreatorId !== requestUserId && !isStrictManager) {
+            return res.status(403).json({ success: false, message: "Chỉ người tạo công việc hoặc Manager mới có quyền xóa công việc này." });
         }
 
         if (existingTask.status === 'DONE') {
@@ -2465,6 +2509,17 @@ const addSubtask = async (req, res) => {
         }
 
         const updater = req.user ? req.user._id : null;
+        const updaterId = updater ? updater.toString() : '';
+        const currentUserRole = req.user ? req.user.role : '';
+        const isTaskCreator = Boolean(existingTask.createdBy && updaterId && existingTask.createdBy.toString() === updaterId);
+        const isMainAssignee = Array.isArray(existingTask.assignees) && existingTask.assignees.some(a => (a._id || a).toString() === updaterId);
+        const isStrictManager = ['admin', 'manager'].includes(currentUserRole);
+        if (updaterId && !isTaskCreator && !isStrictManager && !isMainAssignee) {
+            return res.status(403).json({
+                success: false,
+                message: "Chỉ người tạo công việc, Manager hoặc người chủ trì chính mới được thêm công việc con."
+            });
+        }
         const newSubtask = normalizeSubtaskItem(
             { title: title.trim(), assignee, assignees, startDate, endDate, status: status || 'TODO' },
             updater
@@ -2619,7 +2674,15 @@ const updateSubtask = async (req, res) => {
             return false;
         };
 
+        const isStrictAdminManager = ['admin', 'manager'].includes(currentUserRole);
+
         if (title && title.trim() !== subtask.title) {
+            if (!isTaskCreator && !isStrictAdminManager && !isMainAssignee) {
+                return res.status(403).json({
+                    success: false,
+                    message: "Bạn không có quyền đổi tên công việc con."
+                });
+            }
             historyDetails.push(`Đổi tên việc con từ "${subtask.title}" sang "${title.trim()}"`);
             subtask.title = title.trim();
         }
@@ -2629,7 +2692,24 @@ const updateSubtask = async (req, res) => {
         let effectiveSubAssignees = [...oldSubAssignees];
 
         if (assignees !== undefined || assignee !== undefined) {
-            effectiveSubAssignees = getSubtaskAssigneeIds({ assignees, assignee });
+            const requestedSubAssignees = getSubtaskAssigneeIds({ assignees, assignee });
+            const removedSubAssignees = oldSubAssignees.filter(id => !requestedSubAssignees.includes(id));
+            const addedSubAssignees = requestedSubAssignees.filter(id => !oldSubAssignees.includes(id));
+
+            if (removedSubAssignees.length > 0 && !isTaskCreator && !isStrictAdminManager) {
+                return res.status(403).json({
+                    success: false,
+                    message: "Chỉ người tạo công việc hoặc Manager mới có quyền xóa người thực hiện khỏi công việc con."
+                });
+            }
+            if (addedSubAssignees.length > 0 && !isTaskCreator && !isStrictAdminManager && !isMainAssignee) {
+                return res.status(403).json({
+                    success: false,
+                    message: "Bạn không có quyền thêm hoặc thay đổi người thực hiện công việc con."
+                });
+            }
+
+            effectiveSubAssignees = requestedSubAssignees;
             const oldSorted = [...oldSubAssignees].sort();
             const newSorted = [...effectiveSubAssignees].sort();
             if (JSON.stringify(oldSorted) !== JSON.stringify(newSorted)) {
@@ -2960,6 +3040,15 @@ const deleteSubtask = async (req, res) => {
         }
 
         const updater = req.user ? req.user._id : null;
+        const updaterId = updater ? updater.toString() : '';
+        const isTaskCreator = Boolean(existingTask.createdBy && updaterId && existingTask.createdBy.toString() === updaterId);
+        const isStrictManager = ['admin', 'manager'].includes(req.user?.role || '');
+        if (updaterId && !isTaskCreator && !isStrictManager) {
+            return res.status(403).json({
+                success: false,
+                message: "Chỉ người tạo công việc hoặc Manager mới có quyền xóa công việc con."
+            });
+        }
         const deletedTitle = subtask.title;
 
         existingTask.subtasks.pull(subtaskId);
