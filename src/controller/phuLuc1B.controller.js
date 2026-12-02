@@ -67,6 +67,28 @@ const resolveActorPermissions = async (reqUser) => {
   };
 };
 
+/**
+ * Lấy danh sách Cấp trưởng của một đơn vị (loại trừ BGH & Manager)
+ */
+const findUnitCapTruongUsers = async (deptId) => {
+  if (!deptId) return [];
+  const candidates = await User.find({
+    department: deptId,
+    role: { $in: ["staff", "captruong"] },
+  })
+    .select("_id name email mobile zaloId emailNotifications zaloNotifications role position")
+    .lean();
+
+  const unitHeads = [];
+  for (const u of candidates) {
+    const uPerms = await resolveActorPermissions(u);
+    if (!uPerms.isBGH && !uPerms.isAdminOrManager) {
+      unitHeads.push(u);
+    }
+  }
+  return unitHeads;
+};
+
 const normalizePeriodParams = ({ periodType, year, quarter, month }) => {
   const validPeriod = ["QUARTER", "MONTH", "YEAR"].includes(periodType)
     ? periodType
@@ -595,7 +617,11 @@ const saveOrSubmitPhuLuc1B = async (req, res) => {
       finalTotalScore: numericFinalScore,
       approvedScore: existingDoc?.approvedScore ?? null,
       authorityComment: existingDoc?.authorityComment || "",
-      reviewer: reviewerUser ? reviewerUser._id : (existingDoc?.reviewer || null),
+      reviewer: reviewerUser
+        ? reviewerUser._id
+        : validAction === "SUBMIT"
+        ? null
+        : (existingDoc?.reviewer || null),
       status: nextStatus,
     };
 
@@ -667,25 +693,23 @@ const saveOrSubmitPhuLuc1B = async (req, res) => {
       unionRole: nextPayload.unionRole,
     });
 
-    // Gửi thông báo App, Email & Bot Zalo cho tất cả người dùng có liên quan khi Gửi duyệt
+    // Gửi thông báo App, Email & Bot Zalo cho những người dùng có liên quan khi Gửi duyệt (không gửi cho Manager nếu không được chọn là người nhận)
     if (validAction === "SUBMIT") {
       try {
         const deptId = targetUser.department?._id || targetUser.department;
+        const targetPerms = await resolveActorPermissions(targetUser);
         let otherRelatedUsers = [];
-        // Chỉ thông báo cho Cấp trưởng đơn vị nếu chưa chọn BGH/Manager nhận duyệt, hoặc khi Cấp phó gửi lên BGH
-        if (deptId && (!reviewerUser || targetUser.role === "cappho")) {
-          otherRelatedUsers = await User.find({
-            department: deptId,
-            role: { $in: ["staff", "captruong"] },
-          })
-            .select("_id name email mobile zaloId emailNotifications zaloNotifications role")
-            .lean();
+        // Chỉ thông báo cho Cấp trưởng đơn vị nếu nhân sự không phải BGH/Manager và (chưa chọn BGH nhận duyệt hoặc là Cấp phó gửi lên BGH)
+        if (deptId && !targetPerms.isBGH && !targetPerms.isAdminOrManager && (!reviewerUser || targetUser.role === "cappho")) {
+          otherRelatedUsers = await findUnitCapTruongUsers(deptId);
         }
 
         const relatedUsers = [...otherRelatedUsers];
         if (reviewerUser) relatedUsers.push(reviewerUser);
         relatedUsers.push(targetUser);
-        if (req.user) relatedUsers.push(req.user);
+        if (req.user && !["manager", "admin"].includes(req.user.role || "")) {
+          relatedUsers.push(req.user);
+        }
 
         const periodText = formatPeriodText(period);
         const rankText = formatRankValue(nextPayload.selfRank);
@@ -938,7 +962,9 @@ const approvePhuLuc1B = async (req, res) => {
         : [];
 
       const relatedUsers = [...managersAndReviewer, targetUser];
-      if (req.user) relatedUsers.push(req.user);
+      if (req.user && !["manager", "admin"].includes(req.user.role || "")) {
+        relatedUsers.push(req.user);
+      }
 
       await dispatchPhuLuc1BNotifications({
         recipientUsers: relatedUsers,
@@ -1101,24 +1127,33 @@ const undoApprovePhuLuc1B = async (req, res) => {
     doc.history.push(historyEntry);
     await doc.save();
 
-    // Gửi thông báo App, Email & Bot Zalo cho cán bộ, BGH & Cấp trưởng đơn vị biết đã mở khóa để đánh giá & duyệt lại
+    // Gửi thông báo App, Email & Bot Zalo cho những người liên quan khi hoàn tác duyệt (không gửi Manager nếu không được chọn là người nhận)
     try {
       const deptId = targetUser.department?._id || targetUser.department;
-      const recipients = await User.find({
+      const targetPerms = await resolveActorPermissions(targetUser);
+      const unitHeads =
+        deptId && !targetPerms.isBGH && !targetPerms.isAdminOrManager
+          ? await findUnitCapTruongUsers(deptId)
+          : [];
+      const directIds = [
+        targetUser._id,
+        ...(doc.reviewer ? [doc.reviewer] : []),
+        ...(doc.submittedBy ? [doc.submittedBy] : []),
+      ];
+      const directUsers = await User.find({
+        _id: { $in: directIds },
         role: { $nin: [null, ""] },
-        $or: [
-          { _id: targetUser._id },
-          ...(doc.reviewer ? [{ _id: doc.reviewer }] : []),
-          ...(deptId ? [{ department: deptId, role: { $in: ["staff", "captruong"] } }] : []),
-        ],
       })
         .select("_id name email mobile zaloId emailNotifications zaloNotifications role")
         .lean();
 
+      const recipients = [...directUsers, ...unitHeads];
       const periodText = formatPeriodText(period);
       const rankText = formatRankValue(nextPayload.selfRank);
       const relatedUsers = [...recipients, targetUser];
-      if (req.user) relatedUsers.push(req.user);
+      if (req.user && !["manager", "admin"].includes(req.user.role || "")) {
+        relatedUsers.push(req.user);
+      }
 
       await dispatchPhuLuc1BNotifications({
         recipientUsers: relatedUsers,
