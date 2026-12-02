@@ -2088,10 +2088,13 @@ const getKpiStats = async (req, res) => {
                         }
                     } else {
                         effectiveIsDone = false;
+                        effectiveIsOnTime = false;
+                        effectiveIsLate = false;
                         if (now.getTime() > subDeadlineTime) {
                             effectiveIsOverdue = true;
                             effectiveDaysLate = getWorkingDaysLate(now, subDeadlineSrc);
                         } else {
+                            effectiveIsOverdue = false;
                             effectiveDaysLate = 0;
                         }
                     }
@@ -2115,6 +2118,8 @@ const getKpiStats = async (req, res) => {
                             effectiveDaysLate = Math.max(1, indivLateDays);
                         }
                     } else {
+                        effectiveIsOnTime = false;
+                        effectiveIsLate = false;
                         if (now.getTime() > deadlineTime) {
                             effectiveIsOverdue = true;
                             effectiveDaysLate = getWorkingDaysLate(now, task.endDate);
