@@ -31,8 +31,26 @@ app.use(
   })
 );
 
-// Compress API responses
-app.use(compression());
+// Compress API responses (bỏ qua định dạng nhị phân/PDF/ZIP đã nén sẵn để tránh tốn RAM zlib buffer)
+app.use(
+  compression({
+    filter: (req, res) => {
+      if (req.headers['x-no-compression']) return false;
+      const contentType = String(res.getHeader('Content-Type') || '').toLowerCase();
+      if (
+        contentType.includes('application/pdf') ||
+        contentType.includes('application/zip') ||
+        contentType.includes('application/octet-stream') ||
+        contentType.startsWith('image/') ||
+        contentType.startsWith('video/') ||
+        contentType.startsWith('audio/')
+      ) {
+        return false;
+      }
+      return compression.filter(req, res);
+    },
+  })
+);
 
 const corsOptions = {
     origin: [
@@ -74,8 +92,8 @@ const limiter = rateLimit({
 });
 app.use(limiter);
 
-app.use(express.json({ limit: '500mb' }));
-app.use(express.urlencoded({ extended: true, limit: '500mb' }));
+app.use(express.json({ limit: '25mb' }));
+app.use(express.urlencoded({ extended: true, limit: '25mb' }));
 
 
 

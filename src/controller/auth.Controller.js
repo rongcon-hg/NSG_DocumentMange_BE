@@ -990,6 +990,12 @@ const cleanInactiveUsers = () => {
   }
 };
 
+// Tự động dọn các user offline khỏi activeUsersMap mỗi 5 phút để không giữ tham chiếu trong RAM
+if (process.env.NODE_ENV !== "test") {
+  const timer = setInterval(cleanInactiveUsers, 5 * 60 * 1000);
+  if (typeof timer.unref === "function") timer.unref();
+}
+
 const heartbeat = async (req, res) => {
   try {
     const userId = req.user?._id;
