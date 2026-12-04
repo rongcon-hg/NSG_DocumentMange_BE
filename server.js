@@ -34,11 +34,40 @@ app.use(
 // Compress API responses
 app.use(compression());
 
-// Rate Limiting to prevent Brute-Force/DDoS
+const corsOptions = {
+    origin: [
+      "http://localhost:5173", 
+      "https://nsg-document-mange-fe.vercel.app",
+      "https://qlvb.nsgpc.edu.vn",
+      "https://qlvb.namsaigon.edu.vn"
+    ],
+    methods: ["GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"],
+    credentials: true, // Allow sending cookies
+    optionsSuccessStatus: 204,
+    maxAge: 86400, // Cache CORS preflight trong 24h để giảm request OPTIONS
+};
+app.use(cors(corsOptions));
+
+// Rate Limiting to prevent Brute-Force/DDoS (tách quota theo user đã xác thực để tránh các máy dùng chung IP trường bị 429 lẫn nhau)
+const jwt = require('jsonwebtoken');
+const { ipKeyGenerator } = rateLimit;
 const limiter = rateLimit({
   windowMs: 15 * 60 * 1000, // 15 phút
-  max: 3000, // Giới hạn 3000 requests mỗi 15 phút
-  message: { success: false, message: "Quá nhiều yêu cầu từ IP này, vui lòng thử lại sau." },
+  max: 5000, // Giới hạn 5000 requests / 15 phút mỗi user (hoặc mỗi IP nếu chưa đăng nhập)
+  skip: (req) => req.method === 'OPTIONS',
+  keyGenerator: (req) => {
+    const authHeader = req.headers.authorization;
+    if (authHeader && authHeader.startsWith('Bearer ')) {
+      try {
+        const decoded = jwt.verify(authHeader.slice(7), process.env.ACCESS_TOKEN_SECRET);
+        if (decoded?.userId) return `user:${decoded.userId}`;
+      } catch (_) {
+        // Token hết hạn hoặc không hợp lệ -> fallback theo IP
+      }
+    }
+    return ipKeyGenerator(req.ip);
+  },
+  message: { success: false, message: "Hệ thống đang nhận quá nhiều yêu cầu, vui lòng thử lại sau ít phút." },
   standardHeaders: true,
   legacyHeaders: false,
   validate: { xForwardedForHeader: false }
@@ -55,18 +84,6 @@ app.use(express.urlencoded({ extended: true, limit: '500mb' }));
 
 // Cookie parser middleware
 app.use(cookieParser());
-
-const corsOptions = {
-    origin: [
-      "http://localhost:5173", 
-      "https://nsg-document-mange-fe.vercel.app",
-      "https://qlvb.nsgpc.edu.vn",
-      "https://qlvb.namsaigon.edu.vn"
-    ],
-    methods: ["GET", "POST", "PUT", "DELETE","PATCH"],
-    credentials: true, // Allow sending cookies
-};
-app.use(cors(corsOptions));
 
 // Đường dẫn tải trực tiếp gói dịch vụ ký số USB Token
 app.get(["/downloads/NSG_SignBridge.zip", "/downloads/NSG_SignBridge", "/NSG_SignBridge.zip"], (req, res) => {

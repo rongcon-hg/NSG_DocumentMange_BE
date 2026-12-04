@@ -260,9 +260,10 @@ exports.getWorkSchedules = async (req, res) => {
       }
     }
 
-    // 4. Tìm kiếm từ khóa
+    // 4. Tìm kiếm từ khóa (escape ký tự regex đặc biệt để tránh lỗi 500)
     if (keyword && keyword.trim()) {
-      const reg = new RegExp(keyword.trim(), "i");
+      const escapedKeyword = keyword.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const reg = new RegExp(escapedKeyword, "i");
       const searchConditions = [
         { content: reg },
         { participants: reg },
