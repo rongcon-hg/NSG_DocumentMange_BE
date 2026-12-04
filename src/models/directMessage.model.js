@@ -39,9 +39,11 @@ const directMessageSchema = new mongoose.Schema(
   }
 );
 
-// Index kép tối ưu hóa truy vấn hội thoại 2 chiều giữa 2 người dùng
+// Index kép tối ưu hóa truy vấn hội thoại 2 chiều & thống kê tin nhắn gần nhất
 directMessageSchema.index({ sender: 1, recipient: 1, createdAt: 1 });
 directMessageSchema.index({ recipient: 1, isRead: 1 });
+directMessageSchema.index({ sender: 1, createdAt: -1 });
+directMessageSchema.index({ recipient: 1, createdAt: -1 });
 
 const DirectMessage = mongoose.model("DirectMessage", directMessageSchema);
 module.exports = DirectMessage;

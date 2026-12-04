@@ -511,37 +511,47 @@ class ZaloOAService {
     this._pollingStarted = true;
 
     const pollLoop = async () => {
+      let nextDelay = 2000;
+      const controller = new AbortController();
+      const reqTimeout = setTimeout(() => controller.abort(), 15000);
       try {
         const config = await this.getConfig();
         const token = (config?.botToken || '').trim();
-        if (token) {
-          const upRes = await fetch(`https://bot-api.zaloplatforms.com/bot${token}/getUpdates`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ timeout: 10 }),
-          });
-          const upJson = await upRes.json();
-          if (upJson?.ok && upJson?.result) {
-            console.log('[ZaloBot Poll Update]:', JSON.stringify(upJson.result));
-            const results = Array.isArray(upJson.result) ? upJson.result : [upJson.result];
-            let changed = false;
-            for (const item of results) {
-              await this.processBotUpdateItem(item, config);
-              changed = true;
-            }
-            if (changed) {
-              await config.save();
-            }
+        if (!token) {
+          nextDelay = 30000; // Chưa cấu hình token: không cần quét mỗi 1.5s
+          return;
+        }
+        const upRes = await fetch(`https://bot-api.zaloplatforms.com/bot${token}/getUpdates`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ timeout: 10 }),
+          signal: controller.signal,
+        });
+        const upJson = await upRes.json();
+        if (upJson?.ok && upJson?.result) {
+          console.log('[ZaloBot Poll Update]:', JSON.stringify(upJson.result));
+          const results = Array.isArray(upJson.result) ? upJson.result : [upJson.result];
+          let changed = false;
+          for (const item of results) {
+            await this.processBotUpdateItem(item, config);
+            changed = true;
+          }
+          if (changed) {
+            await config.save();
           }
         }
       } catch (_) {
-        // Ignore network/timeout errors in background polling
+        // Giãn chu kỳ khi lỗi mạng/timeout để tránh bão socket/CPU
+        nextDelay = 10000;
       } finally {
-        setTimeout(pollLoop, 1500);
+        clearTimeout(reqTimeout);
+        const timer = setTimeout(pollLoop, nextDelay);
+        if (typeof timer.unref === 'function') timer.unref();
       }
     };
 
-    setTimeout(pollLoop, 3000);
+    const initTimer = setTimeout(pollLoop, 3000);
+    if (typeof initTimer.unref === 'function') initTimer.unref();
   }
 
   /**
