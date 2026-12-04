@@ -166,9 +166,9 @@ const generateSingleScheduleFromRecurring = async (
       }
     }
 
-    // Kiểm tra trùng lặp để tránh tạo nhiều lần trong cùng ngày cho cùng một mẫu
+    // Kiểm tra trùng lặp trong ngày để tránh tạo nhiều lần cùng ngày cho cùng một mẫu
     const existing = await WorkSchedule.findOne({
-      startDate,
+      startDate: { $gte: startDate, $lte: new Date(`${startStr}T23:59:59+07:00`) },
       content: recSchedule.content,
       status: "APPROVED",
     });
@@ -243,6 +243,7 @@ const executeRecurringWorkSchedulesGeneration = async () => {
         { nextRunDate: { $lte: horizonDate, $ne: null } },
         {
           nextRunDate: null,
+          lastGeneratedAt: null,
           $or: [
             { recurringEndDate: null },
             { recurringEndDate: { $exists: false } },

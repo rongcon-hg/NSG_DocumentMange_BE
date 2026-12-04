@@ -152,8 +152,8 @@ const checkUserRole = async (user) => {
     canEditApproved: isAdmin || isManager || isHieuTruong,
     // Phó Hiệu trưởng, Cấp trưởng, Cấp phó (và Admin) có quyền Đăng ký lịch. Manager không đăng ký lịch
     canRegister: isPhoHieuTruong || isCapTruong || isCapPho || isAdmin,
-    // Quyền duyệt: Admin và BGH (Manager không duyệt lịch)
-    canApprove: isAdmin || isBGH,
+    // Quyền duyệt: Admin, Manager và BGH
+    canApprove: isAdmin || isManager || isBGH,
   };
 };
 
@@ -204,8 +204,8 @@ exports.getWorkSchedules = async (req, res) => {
           meta: { today: startOfToday.toISOString(), total: 0 },
         });
       }
-      // Đối với tài khoản admin: hiển thị tất cả các lịch chờ duyệt / đã duyệt
-      if (roleInfo.isAdmin) {
+      // Đối với tài khoản admin / manager: hiển thị tất cả các lịch chờ duyệt / đã duyệt / từ chối
+      if (roleInfo.isAdmin || roleInfo.isManager) {
         if (status && status !== "ALL") {
           filter.status = status;
         } else {
@@ -359,7 +359,7 @@ exports.getPendingCount = async (req, res) => {
     const roleInfo = await checkUserRole(currentUser);
 
     let count = 0;
-    if (roleInfo.isAdmin) {
+    if (roleInfo.isAdmin || roleInfo.isManager) {
       count = await WorkSchedule.countDocuments({ status: "PENDING" });
     } else if (roleInfo.isBGH) {
       count = await WorkSchedule.countDocuments({

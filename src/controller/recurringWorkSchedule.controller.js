@@ -355,11 +355,21 @@ exports.toggleRecurringWorkSchedule = async (req, res) => {
   }
 };
 
+const runningTemplateIds = new Set();
+
 /**
  * [POST] /api/work-schedules/recurring/:id/run-now
  * Kích hoạt sinh lịch công tác ngay lập tức từ mẫu
  */
 exports.runRecurringWorkScheduleNow = async (req, res) => {
+  const { id } = req.params;
+  if (runningTemplateIds.has(String(id))) {
+    return res.status(409).json({
+      success: false,
+      message: "Mẫu lịch đang được xử lý, vui lòng không bấm liên tiếp.",
+    });
+  }
+  runningTemplateIds.add(String(id));
   try {
     const isAuth = await checkIsAuthorized(req.user);
     if (!isAuth) {
@@ -369,7 +379,6 @@ exports.runRecurringWorkScheduleNow = async (req, res) => {
       });
     }
 
-    const { id } = req.params;
     const { targetDate } = req.body; // Ngày muốn sinh lịch (mặc định hôm nay hoặc ngày tiếp theo)
 
     const template = await RecurringWorkSchedule.findById(id);
@@ -377,7 +386,17 @@ exports.runRecurringWorkScheduleNow = async (req, res) => {
       return res.status(404).json({ success: false, message: "Không tìm thấy mẫu lịch." });
     }
 
-    const runDate = targetDate ? new Date(targetDate) : (template.nextRunDate || new Date());
+    let runDate = targetDate ? new Date(targetDate) : template.nextRunDate;
+    if (!runDate) {
+      const candidate = calculateNextRunDate(template, new Date(), true);
+      if (!candidate && template.recurringEndDate) {
+        return res.status(400).json({
+          success: false,
+          message: `Mẫu lịch này đã hoàn tất hoặc đã quá hạn kết thúc lặp (${new Date(template.recurringEndDate).toLocaleDateString("vi-VN")}).`,
+        });
+      }
+      runDate = candidate || new Date();
+    }
     const generatedSchedule = await generateSingleScheduleFromRecurring(
       template,
       runDate,
@@ -417,5 +436,7 @@ exports.runRecurringWorkScheduleNow = async (req, res) => {
       message: "Lỗi khi sinh lịch công tác từ mẫu.",
       error: error.message,
     });
+  } finally {
+    runningTemplateIds.delete(String(id));
   }
 };
