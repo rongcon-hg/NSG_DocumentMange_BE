@@ -1340,6 +1340,7 @@ const exportExcel = async (req, res) => {
       trainingForm,
       reportStatus,
       attended,
+      confirmed,
       fromDate,
       toDate,
       search,
@@ -1361,9 +1362,17 @@ const exportExcel = async (req, res) => {
     if (year) query.year = year;
     if (status) query.status = status;
     if (trainingForm) query.trainingForm = trainingForm;
-    if (reportStatus) query["reportResult.status"] = reportStatus;
+    if (reportStatus === "PENDING_CONFIRM") {
+      query["reportResult.status"] = "REPORTED";
+      query["reportResult.managerConfirmed"] = { $ne: true };
+    } else if (reportStatus) {
+      query["reportResult.status"] = reportStatus;
+    }
     if (attended !== undefined && attended !== "") {
       query["reportResult.attended"] = attended === "true";
+    }
+    if (confirmed !== undefined && confirmed !== "") {
+      query["reportResult.managerConfirmed"] = confirmed === "true" ? true : { $ne: true };
     }
 
     // Lọc theo khoảng thời gian đăng ký (createdAt)
@@ -1398,7 +1407,7 @@ const exportExcel = async (req, res) => {
     }
 
     const records = await TrainingRegistration.find(query)
-      .populate("user", "name email")
+      .populate("user", "name email birthDate")
       .populate("department", "departmentName")
       .populate("position", "positionName")
       .populate("createdByUser", "name email")
@@ -1408,6 +1417,23 @@ const exportExcel = async (req, res) => {
       .sort({ createdAt: -1 })
       .lean();
 
+    // Fallback: với các hồ sơ chưa liên kết tài khoản (user = null) hoặc chưa có birthDate, thử tra theo họ tên
+    const birthDateByName = new Map();
+    const needsFallbackBirthDate = records.some((r) => !r.user?.birthDate && r.userName);
+    if (needsFallbackBirthDate) {
+      const usersWithDob = await User.find({
+        birthDate: { $nin: ["", null] },
+      })
+        .select("name birthDate")
+        .lean();
+      usersWithDob.forEach((u) => {
+        const key = (u.name || "").trim().toLowerCase();
+        if (key && u.birthDate && !birthDateByName.has(key)) {
+          birthDateByName.set(key, u.birthDate);
+        }
+      });
+    }
+
     const workbook = new ExcelJS.Workbook();
     workbook.creator = "Hệ thống Quản lý Văn bản";
 
@@ -1416,6 +1442,7 @@ const exportExcel = async (req, res) => {
     worksheet.columns = [
       { header: "STT", key: "stt", width: 8 },
       { header: "Họ và tên", key: "userName", width: 24 },
+      { header: "Ngày sinh", key: "birthDate", width: 15 },
       { header: "Đơn vị", key: "departmentName", width: 28 },
       { header: "Chức danh", key: "positionName", width: 18 },
       { header: "Năm", key: "year", width: 10 },
@@ -1480,6 +1507,18 @@ const exportExcel = async (req, res) => {
       });
     };
 
+    const formatBirthDate = (val) => {
+      if (!val) return "";
+      const s = String(val).trim();
+      if (!s) return "";
+      if (/^\d{2}\/\d{2}\/\d{4}$/.test(s)) return s;
+      if (/^\d{4}-\d{2}-\d{2}/.test(s)) {
+        const dt = new Date(s);
+        if (!isNaN(dt.getTime())) return formatDateVi(dt);
+      }
+      return s;
+    };
+
     records.forEach((r, idx) => {
       let attendedText = "Chưa báo cáo";
       if (r.reportResult?.status === "REPORTED") {
@@ -1496,9 +1535,14 @@ const exportExcel = async (req, res) => {
         confirmedText = "Đã xác nhận";
       }
 
+      const displayName = r.userName || r.user?.name || "";
+      const rawBirthDate =
+        r.user?.birthDate || birthDateByName.get(displayName.trim().toLowerCase()) || "";
+
       const row = worksheet.addRow({
         stt: idx + 1,
-        userName: r.userName || r.user?.name || "",
+        userName: displayName,
+        birthDate: formatBirthDate(rawBirthDate),
         departmentName: r.departmentName || r.department?.departmentName || "",
         positionName: r.positionName || r.position?.positionName || "",
         year: r.year || "",
@@ -1535,13 +1579,13 @@ const exportExcel = async (req, res) => {
           bottom: { style: "thin", color: { argb: "FFE2E8F0" } },
           right: { style: "thin", color: { argb: "FFE2E8F0" } },
         };
-        // Số tiền: Kinh phí dự kiến (cột 12), Kinh phí thực tế (cột 25)
-        if (colNumber === 12 || colNumber === 25) {
+        // Số tiền: Kinh phí dự kiến (cột 13), Kinh phí thực tế (cột 26)
+        if (colNumber === 13 || colNumber === 26) {
           cell.numFmt = "#,##0";
           cell.alignment = { horizontal: "right", vertical: "middle" };
         } else if (
-          // Căn giữa: STT(1), Năm(5), Từ ngày(10), Đến ngày(11), Ngày đăng ký(14), Trạng thái(15), Ngày cấp(20), Xác nhận(26)
-          [1, 5, 10, 11, 14, 15, 20, 26].includes(colNumber)
+          // Căn giữa: STT(1), Ngày sinh(3), Năm(6), Từ ngày(11), Đến ngày(12), Ngày đăng ký(15), Trạng thái(16), Ngày cấp(22), Xác nhận(27)
+          [1, 3, 6, 11, 12, 15, 16, 22, 27].includes(colNumber)
         ) {
           cell.alignment = { horizontal: "center", vertical: "middle" };
         } else {
@@ -2464,11 +2508,22 @@ const getTrainingPendingCount = async (req, res) => {
       });
     }
 
+    let pendingConfirmCount = 0;
+    if (isAdminOrManager || isMaiAnhThy) {
+      pendingConfirmCount = await TrainingRegistration.countDocuments({
+        status: "APPROVED",
+        "reportResult.status": "REPORTED",
+        "reportResult.managerConfirmed": { $ne: true },
+      });
+    }
+
     res.status(200).json({
       success: true,
       count: pendingCount,
+      pendingConfirmCount,
       data: {
         pendingCount,
+        pendingConfirmCount,
       },
     });
   } catch (error) {
