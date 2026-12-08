@@ -918,6 +918,27 @@ const autoSyncAllUserRolesAndPositions = async (req, res) => {
 // Quản lý trạng thái người dùng trực tuyến (Online presence)
 const activeUsersMap = new Map();
 const ONLINE_THRESHOLD_MS = 5 * 60 * 1000; // 5 phút không có hoạt động thì xem như offline
+let chatContactsCache = { data: null, expiresAt: 0 };
+
+const formatUserPresence = (u, lastActiveOverride = null) => {
+  const isAdmin = u.role === "admin";
+  const posName = u.position?.positionName || (isAdmin ? "Quản trị viên" : "Cán bộ");
+  const deptName = u.department?.departmentName || (isAdmin ? "Ban Quản trị" : "Đơn vị nội bộ");
+  const avatarPath = u.avatar?.fileId
+    ? `/authen/avatar/${u.avatar.fileId}`
+    : (u.avatar?.url || "");
+
+  return {
+    _id: u._id,
+    name: u.name,
+    email: u.email,
+    avatar: avatarPath,
+    role: u.role,
+    department: deptName,
+    position: posName,
+    lastActive: lastActiveOverride || u.lastActive,
+  };
+};
 
 const touchActiveUser = (user) => {
   if (!user || !user._id) return;
@@ -953,22 +974,9 @@ const updateActiveUser = async (userId) => {
 
   if (!u) return null;
 
-  const isAdmin = u.role === "admin";
-  const posName = u.position?.positionName || (isAdmin ? "Quản trị viên" : "Cán bộ");
-  const deptName = u.department?.departmentName || (isAdmin ? "Ban Quản trị" : "Đơn vị nội bộ");
-  const avatarPath = u.avatar?.fileId
-    ? `/authen/avatar/${u.avatar.fileId}`
-    : (u.avatar?.url || "");
-
+  const formatted = formatUserPresence(u, now);
   const userObj = {
-    _id: u._id,
-    name: u.name,
-    email: u.email,
-    avatar: avatarPath,
-    role: u.role,
-    department: deptName,
-    position: posName,
-    lastActive: now,
+    ...formatted,
     lastDbUpdate: existing?.lastDbUpdate || now,
   };
 
@@ -1123,6 +1131,41 @@ const getOnlineUsers = async (req, res) => {
   }
 };
 
+const getChatContacts = async (req, res) => {
+  try {
+    const force = req.query.force === "true";
+    const now = Date.now();
+
+    let contacts = chatContactsCache.data;
+    if (force || !contacts || now >= chatContactsCache.expiresAt) {
+      const dbUsers = await User.find({ role: { $ne: null } })
+        .select("name email avatar role department position lastActive")
+        .populate("position", "positionName positionCode")
+        .populate("department", "departmentName departmentCode")
+        .lean();
+
+      contacts = dbUsers.map((u) => {
+        const activeEntry = activeUsersMap.get(u._id.toString());
+        return formatUserPresence(u, activeEntry?.lastActive || u.lastActive);
+      });
+
+      chatContactsCache = {
+        data: contacts,
+        expiresAt: now + 60 * 1000, // Cache 60 giây để giảm query MongoDB
+      };
+    }
+
+    return res.status(200).json({
+      success: true,
+      total: contacts.length,
+      users: contacts,
+    });
+  } catch (error) {
+    console.error("Lỗi getChatContacts:", error);
+    return res.status(500).json({ success: false, message: error.message });
+  }
+};
+
 const reportOffline = async (req, res) => {
   try {
     const userId = req.user?._id?.toString();
@@ -1155,6 +1198,7 @@ module.exports = {
     determineRoleByPosition,
     heartbeat,
     getOnlineUsers,
+    getChatContacts,
     reportOffline,
     touchActiveUser,
 };

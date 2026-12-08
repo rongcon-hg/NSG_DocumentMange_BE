@@ -78,7 +78,7 @@ const getConversation = async (req, res) => {
     }
 
     // Tự động đánh dấu tất cả tin nhắn gửi cho currentUserId từ partnerId là đã đọc
-    await DirectMessage.updateMany(
+    const updateRes = await DirectMessage.updateMany(
       {
         sender: partnerId,
         recipient: currentUserId,
@@ -105,6 +105,7 @@ const getConversation = async (req, res) => {
     return res.status(200).json({
       success: true,
       data: messages,
+      markedReadCount: updateRes?.modifiedCount || 0,
     });
   } catch (error) {
     console.error("Lỗi getConversation:", error);
@@ -193,11 +194,60 @@ const getUnreadSummary = async (req, res) => {
       };
     });
 
+    // 3. Kèm thông tin đối tác nhắn tin (kể cả khi người gửi đã offline)
+    const partnerIds = Array.from(
+      new Set([...Object.keys(unreadByPartner), ...Object.keys(recentChatMap)])
+    );
+    const partners = {};
+
+    if (partnerIds.length > 0) {
+      const partnerDocs = await User.find({ _id: { $in: partnerIds } })
+        .select("name email avatar role department position lastActive")
+        .populate("position", "positionName positionCode")
+        .populate("department", "departmentName departmentCode")
+        .lean();
+
+      partnerDocs.forEach((u) => {
+        const isAdmin = u.role === "admin";
+        const avatarPath = u.avatar?.fileId
+          ? `/authen/avatar/${u.avatar.fileId}`
+          : (u.avatar?.url || "");
+        partners[u._id.toString()] = {
+          _id: u._id,
+          name: u.name,
+          email: u.email,
+          avatar: avatarPath,
+          role: u.role,
+          department: u.department?.departmentName || (isAdmin ? "Ban Quản trị" : "Đơn vị nội bộ"),
+          position: u.position?.positionName || (isAdmin ? "Quản trị viên" : "Cán bộ"),
+          lastActive: u.lastActive,
+        };
+      });
+
+      // Tự động dọn số tin nhắn chưa đọc mồ côi nếu tài khoản người gửi đã bị xóa vĩnh viễn khỏi DB
+      const orphanUnreadSenderIds = Object.keys(unreadByPartner).filter((id) => !partners[id]);
+      if (orphanUnreadSenderIds.length > 0) {
+        await DirectMessage.updateMany(
+          {
+            sender: { $in: orphanUnreadSenderIds },
+            recipient: currentUserId,
+            isRead: false,
+          },
+          { $set: { isRead: true, readAt: new Date() } }
+        );
+        orphanUnreadSenderIds.forEach((id) => {
+          totalUnread = Math.max(0, totalUnread - (unreadByPartner[id] || 0));
+          delete unreadByPartner[id];
+        });
+      }
+    }
+
     return res.status(200).json({
       success: true,
       totalUnread,
       unreadByPartner,
       recentChatMap,
+      partners,
     });
   } catch (error) {
     console.error("Lỗi getUnreadSummary:", error);

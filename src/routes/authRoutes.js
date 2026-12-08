@@ -25,6 +25,7 @@ router.delete('/avatar', verifyToken, authController.deleteAvatar);
 
 router.post('/heartbeat', verifyToken, authController.heartbeat);
 router.get('/online-users', verifyToken, authController.getOnlineUsers);
+router.get('/chat-contacts', verifyToken, authController.getChatContacts);
 router.post('/offline', verifyToken, authController.reportOffline);
 
 router.post('/createUser', verifyManager, authController.createUser);
