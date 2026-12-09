@@ -32,6 +32,7 @@ router.patch("/:id/review", verifyToken, controller.reviewRegistration);
 
 // 6. Báo cáo kết quả bồi dưỡng sau khi học xong
 router.patch("/batch-confirm-results", verifyToken, controller.batchConfirmReportResults);
+router.patch("/batch-report-status", verifyToken, controller.batchUpdateReportStatus);
 router.patch("/:id/report", verifyToken, controller.reportResult);
 router.patch("/:id/confirm-result", verifyToken, controller.confirmReportResult);
 

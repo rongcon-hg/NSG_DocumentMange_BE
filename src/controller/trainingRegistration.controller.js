@@ -806,6 +806,8 @@ const reportResult = async (req, res) => {
   try {
     const { id } = req.params;
     const {
+      reportStatus, // "NOT_REPORTED" | "REPORTED" (chỉ Admin được phép đặt về NOT_REPORTED)
+      managerConfirmed, // true / false (chỉ Admin được phép điều chỉnh trực tiếp)
       attended, // true / false
       notAttendedReason,
       resultDetails,
@@ -875,7 +877,74 @@ const reportResult = async (req, res) => {
       });
     }
 
+    // Nếu Admin đặt lại trạng thái về Chưa báo cáo
+    if (reportStatus === "NOT_REPORTED") {
+      if (!isRealAdmin) {
+        return res.status(403).json({
+          success: false,
+          message: "Chỉ Quản trị viên (Admin) mới có quyền đặt lại trạng thái về Chưa báo cáo.",
+        });
+      }
+
+      record.reportResult = {
+        status: "NOT_REPORTED",
+        attended: null,
+        notAttendedReason: "",
+        resultDetails: "",
+        hasFundingSupport: false,
+        actualFundAmount: 0,
+        certificateNumber: "",
+        issueDate: null,
+        issuePlace: "",
+        actualTrainingDuration: "",
+        proofFiles: [],
+        reportedBy: null,
+        reportedByName: "",
+        reportedAt: null,
+        managerConfirmed: false,
+        managerConfirmNote: "",
+        confirmedBy: null,
+        confirmedByName: "",
+        confirmedAt: null,
+      };
+
+      record.history.push({
+        action: "Điều chỉnh trạng thái báo cáo (Admin)",
+        actor: req.user._id,
+        actorName: req.user.name,
+        actorRole: req.user.role,
+        details: `${req.user.name} đã đặt lại trạng thái báo cáo về Chưa báo cáo.`,
+        timestamp: new Date(),
+      });
+
+      await record.save();
+
+      return res.status(200).json({
+        success: true,
+        message: "Đã đặt lại trạng thái hồ sơ về Chưa báo cáo.",
+        data: record,
+      });
+    }
+
     const isAttended = attended === true || attended === "true";
+
+    let nextConfirmed = Boolean(record.reportResult?.managerConfirmed);
+    let nextConfirmedBy = record.reportResult?.confirmedBy || null;
+    let nextConfirmedByName = record.reportResult?.confirmedByName || "";
+    let nextConfirmedAt = record.reportResult?.confirmedAt || null;
+
+    if (isRealAdmin && managerConfirmed !== undefined) {
+      nextConfirmed = managerConfirmed === true || managerConfirmed === "true";
+      if (!nextConfirmed) {
+        nextConfirmedBy = null;
+        nextConfirmedByName = "";
+        nextConfirmedAt = null;
+      } else if (!record.reportResult?.managerConfirmed) {
+        nextConfirmedBy = req.user._id;
+        nextConfirmedByName = req.user.name;
+        nextConfirmedAt = new Date();
+      }
+    }
 
     record.reportResult = {
       status: "REPORTED",
@@ -894,10 +963,11 @@ const reportResult = async (req, res) => {
       reportedBy: req.user._id,
       reportedByName: req.user.name,
       reportedAt: new Date(),
-      managerConfirmed: Boolean(record.reportResult?.managerConfirmed),
-      confirmedBy: record.reportResult?.confirmedBy || null,
-      confirmedByName: record.reportResult?.confirmedByName || "",
-      confirmedAt: record.reportResult?.confirmedAt || null,
+      managerConfirmed: nextConfirmed,
+      managerConfirmNote: nextConfirmed ? (record.reportResult?.managerConfirmNote || "") : "",
+      confirmedBy: nextConfirmedBy,
+      confirmedByName: nextConfirmedByName,
+      confirmedAt: nextConfirmedAt,
     };
 
     record.history.push({
@@ -2612,6 +2682,127 @@ const syncUnlinkedAccounts = async (req, res) => {
   }
 };
 
+/**
+ * 14. ADMIN ĐIỀU CHỈNH TRẠNG THÁI BÁO CÁO KẾT QUẢ HÀNG LOẠT
+ */
+const batchUpdateReportStatus = async (req, res) => {
+  try {
+    if (req.user.role !== "admin") {
+      return res.status(403).json({
+        success: false,
+        message: "Chỉ Quản trị viên (Admin) mới có quyền điều chỉnh trạng thái báo cáo hàng loạt.",
+      });
+    }
+
+    const { ids, targetState } = req.body;
+    const VALID_STATES = ["NOT_REPORTED", "PENDING_CONFIRM", "CONFIRMED"];
+    if (!Array.isArray(ids) || ids.length === 0) {
+      return res.status(400).json({ success: false, message: "Vui lòng chọn ít nhất một hồ sơ." });
+    }
+    if (!VALID_STATES.includes(targetState)) {
+      return res.status(400).json({ success: false, message: "Trạng thái điều chỉnh không hợp lệ." });
+    }
+
+    const records = await TrainingRegistration.find({
+      _id: { $in: ids },
+      status: "APPROVED",
+    });
+
+    if (records.length === 0) {
+      return res.status(404).json({ success: false, message: "Không tìm thấy hồ sơ hợp lệ để điều chỉnh." });
+    }
+
+    let updatedCount = 0;
+    const now = new Date();
+
+    for (const record of records) {
+      if (targetState === "NOT_REPORTED") {
+        record.reportResult = {
+          status: "NOT_REPORTED",
+          attended: null,
+          notAttendedReason: "",
+          resultDetails: "",
+          hasFundingSupport: false,
+          actualFundAmount: 0,
+          certificateNumber: "",
+          issueDate: null,
+          issuePlace: "",
+          actualTrainingDuration: "",
+          proofFiles: [],
+          reportedBy: null,
+          reportedByName: "",
+          reportedAt: null,
+          managerConfirmed: false,
+          managerConfirmNote: "",
+          confirmedBy: null,
+          confirmedByName: "",
+          confirmedAt: null,
+        };
+        record.history.push({
+          action: "Admin điều chỉnh trạng thái báo cáo hàng loạt",
+          actor: req.user._id,
+          actorName: req.user.name,
+          actorRole: req.user.role,
+          details: `${req.user.name} đã đặt lại trạng thái báo cáo về Chưa báo cáo.`,
+          timestamp: now,
+        });
+        await record.save();
+        updatedCount += 1;
+      } else if (targetState === "PENDING_CONFIRM") {
+        if (record.reportResult?.status === "REPORTED") {
+          record.reportResult.managerConfirmed = false;
+          record.reportResult.managerConfirmNote = "";
+          record.reportResult.confirmedBy = null;
+          record.reportResult.confirmedByName = "";
+          record.reportResult.confirmedAt = null;
+          record.history.push({
+            action: "Admin điều chỉnh trạng thái báo cáo hàng loạt",
+            actor: req.user._id,
+            actorName: req.user.name,
+            actorRole: req.user.role,
+            details: `${req.user.name} đã chuyển trạng thái về Chờ xác nhận báo cáo.`,
+            timestamp: now,
+          });
+          await record.save();
+          updatedCount += 1;
+        }
+      } else if (targetState === "CONFIRMED") {
+        if (record.reportResult?.status === "REPORTED" && !record.reportResult?.managerConfirmed) {
+          record.reportResult.managerConfirmed = true;
+          record.reportResult.confirmedBy = req.user._id;
+          record.reportResult.confirmedByName = req.user.name;
+          record.reportResult.confirmedAt = now;
+          record.history.push({
+            action: "Admin điều chỉnh trạng thái báo cáo hàng loạt",
+            actor: req.user._id,
+            actorName: req.user.name,
+            actorRole: req.user.role,
+            details: `${req.user.name} đã xác nhận kết quả báo cáo.`,
+            timestamp: now,
+          });
+          await record.save();
+          updatedCount += 1;
+        }
+      }
+    }
+
+    const labelMap = {
+      NOT_REPORTED: "Chưa báo cáo",
+      PENDING_CONFIRM: "Chờ xác nhận báo cáo",
+      CONFIRMED: "Đã xác nhận",
+    };
+
+    return res.status(200).json({
+      success: true,
+      count: updatedCount,
+      message: `Đã điều chỉnh ${updatedCount} hồ sơ sang trạng thái "${labelMap[targetState]}".`,
+    });
+  } catch (error) {
+    console.error("Lỗi batchUpdateReportStatus:", error);
+    return res.status(500).json({ success: false, message: "Lỗi máy chủ", error: error.message });
+  }
+};
+
 module.exports = {
   createRegistrations,
   getRegistrations,
@@ -2623,6 +2814,7 @@ module.exports = {
   reportResult,
   confirmReportResult,
   batchConfirmReportResults,
+  batchUpdateReportStatus,
   uploadProofFiles,
   getStats,
   getTemplateExcel,
