@@ -8,27 +8,67 @@ const {
 } = require("../service/recurringWorkSchedule.service");
 
 /**
- * Kiểm tra xem người dùng có quyền quản trị mẫu lịch định kỳ không
- * Quyền: Admin, Manager, Hiệu trưởng, Quyền Hiệu trưởng
+ * Kiểm tra quyền truy cập và phạm vi xem mẫu lịch định kỳ
+ * - Admin, Manager: Toàn quyền xem và quản lý tất cả mẫu lịch
+ * - Hiệu trưởng / Q.Hiệu trưởng, Cấp trưởng, Cấp phó: Chỉ xem và thao tác mẫu lịch do chính mình tạo
  */
-const checkIsAuthorized = async (user) => {
-  if (!user) return false;
-  if (user.role === "admin" || user.role === "manager") return true;
+const getRecurringAccessInfo = async (user) => {
+  if (!user) return { canAccess: false, canViewAll: false };
+
+  const role = user.role;
+  const isAdmin = role === "admin";
+  const isManager = role === "manager";
+  if (isAdmin || isManager) {
+    return { canAccess: true, canViewAll: true };
+  }
+
+  let isBGH = role === "bgh";
+  let isHieuTruong = false;
+  let pCode = "";
+  let pName = "";
 
   if (user.position) {
-    const pos = await Position.findById(user.position).select("positionName positionCode abbreviation code").lean();
-    const pCode = (pos?.positionCode || pos?.abbreviation || pos?.code || "").toUpperCase();
-    const pName = (pos?.positionName || "").toLowerCase();
+    const pos = await Position.findById(user.position)
+      .select("positionName positionCode abbreviation code")
+      .lean();
+    pCode = (pos?.positionCode || pos?.abbreviation || pos?.code || "").toUpperCase();
+    pName = (pos?.positionName || "").toLowerCase();
     if (
       ["HT", "QHT"].includes(pCode) ||
       (pName.includes("hiệu trưởng") && !pName.includes("phó") && !pName.includes("nguyên")) ||
       pName.includes("quyền hiệu trưởng")
     ) {
-      return true;
+      isHieuTruong = true;
+      isBGH = true;
+    } else if (
+      pCode === "PHT" ||
+      pName.includes("phó hiệu trưởng") ||
+      (pName.includes("phó") && pName.includes("hiệu trưởng"))
+    ) {
+      isBGH = true;
     }
   }
 
-  return false;
+  if (!isBGH && user.department) {
+    const dept = await Department.findById(user.department)
+      .select("departmentCode departmentName")
+      .lean();
+    if (
+      dept &&
+      (dept.departmentCode === "BGH" ||
+        (dept.departmentName && dept.departmentName.toLowerCase().includes("ban giám hiệu")))
+    ) {
+      isBGH = true;
+    }
+  }
+
+  const isCapTruong = !isBGH && (role === "captruong" || role === "staff" || pName.includes("trưởng"));
+  const isCapPho = !isBGH && !isCapTruong && (role === "cappho" || pName.includes("phó"));
+
+  return {
+    canAccess: isHieuTruong || isCapTruong || isCapPho,
+    canViewAll: false,
+  };
 };
 
 const parseVnDateStart = (d) => {
@@ -49,8 +89,8 @@ const parseVnDateEnd = (d) => {
  */
 exports.getRecurringWorkSchedules = async (req, res) => {
   try {
-    const isAuth = await checkIsAuthorized(req.user);
-    if (!isAuth) {
+    const access = await getRecurringAccessInfo(req.user);
+    if (!access.canAccess) {
       return res.status(403).json({
         success: false,
         message: "Bạn không có quyền quản lý mẫu lịch công tác định kỳ.",
@@ -59,6 +99,10 @@ exports.getRecurringWorkSchedules = async (req, res) => {
 
     const { keyword = "", frequency } = req.query;
     const filter = {};
+
+    if (!access.canViewAll) {
+      filter.createdBy = req.user._id;
+    }
 
     if (frequency) {
       filter.frequency = frequency;
@@ -96,11 +140,11 @@ exports.getRecurringWorkSchedules = async (req, res) => {
  */
 exports.createRecurringWorkSchedule = async (req, res) => {
   try {
-    const isAuth = await checkIsAuthorized(req.user);
-    if (!isAuth) {
+    const access = await getRecurringAccessInfo(req.user);
+    if (!access.canAccess) {
       return res.status(403).json({
         success: false,
-        message: "Chỉ Admin, Manager và Hiệu trưởng / Q.Hiệu trưởng mới có quyền tạo mẫu lịch định kỳ.",
+        message: "Bạn không có quyền tạo mẫu lịch công tác định kỳ.",
       });
     }
 
@@ -196,8 +240,8 @@ exports.createRecurringWorkSchedule = async (req, res) => {
  */
 exports.updateRecurringWorkSchedule = async (req, res) => {
   try {
-    const isAuth = await checkIsAuthorized(req.user);
-    if (!isAuth) {
+    const access = await getRecurringAccessInfo(req.user);
+    if (!access.canAccess) {
       return res.status(403).json({
         success: false,
         message: "Bạn không có quyền cập nhật mẫu lịch định kỳ.",
@@ -208,6 +252,12 @@ exports.updateRecurringWorkSchedule = async (req, res) => {
     const template = await RecurringWorkSchedule.findById(id);
     if (!template) {
       return res.status(404).json({ success: false, message: "Không tìm thấy mẫu lịch định kỳ." });
+    }
+    if (!access.canViewAll && String(template.createdBy) !== String(req.user._id)) {
+      return res.status(403).json({
+        success: false,
+        message: "Bạn chỉ có quyền chỉnh sửa mẫu lịch do chính mình tạo.",
+      });
     }
 
     const {
@@ -286,8 +336,8 @@ exports.updateRecurringWorkSchedule = async (req, res) => {
  */
 exports.deleteRecurringWorkSchedule = async (req, res) => {
   try {
-    const isAuth = await checkIsAuthorized(req.user);
-    if (!isAuth) {
+    const access = await getRecurringAccessInfo(req.user);
+    if (!access.canAccess) {
       return res.status(403).json({
         success: false,
         message: "Bạn không có quyền xóa mẫu lịch định kỳ.",
@@ -295,10 +345,18 @@ exports.deleteRecurringWorkSchedule = async (req, res) => {
     }
 
     const { id } = req.params;
-    const deleted = await RecurringWorkSchedule.findByIdAndDelete(id);
-    if (!deleted) {
+    const template = await RecurringWorkSchedule.findById(id);
+    if (!template) {
       return res.status(404).json({ success: false, message: "Không tìm thấy mẫu lịch định kỳ." });
     }
+    if (!access.canViewAll && String(template.createdBy) !== String(req.user._id)) {
+      return res.status(403).json({
+        success: false,
+        message: "Bạn chỉ có quyền xóa mẫu lịch do chính mình tạo.",
+      });
+    }
+
+    await RecurringWorkSchedule.findByIdAndDelete(id);
 
     return res.status(200).json({
       success: true,
@@ -320,8 +378,8 @@ exports.deleteRecurringWorkSchedule = async (req, res) => {
  */
 exports.toggleRecurringWorkSchedule = async (req, res) => {
   try {
-    const isAuth = await checkIsAuthorized(req.user);
-    if (!isAuth) {
+    const access = await getRecurringAccessInfo(req.user);
+    if (!access.canAccess) {
       return res.status(403).json({
         success: false,
         message: "Bạn không có quyền thay đổi trạng thái mẫu lịch.",
@@ -332,6 +390,12 @@ exports.toggleRecurringWorkSchedule = async (req, res) => {
     const template = await RecurringWorkSchedule.findById(id);
     if (!template) {
       return res.status(404).json({ success: false, message: "Không tìm thấy mẫu lịch." });
+    }
+    if (!access.canViewAll && String(template.createdBy) !== String(req.user._id)) {
+      return res.status(403).json({
+        success: false,
+        message: "Bạn chỉ có quyền bật/tắt mẫu lịch do chính mình tạo.",
+      });
     }
 
     template.isActive = !template.isActive;
@@ -371,8 +435,8 @@ exports.runRecurringWorkScheduleNow = async (req, res) => {
   }
   runningTemplateIds.add(String(id));
   try {
-    const isAuth = await checkIsAuthorized(req.user);
-    if (!isAuth) {
+    const access = await getRecurringAccessInfo(req.user);
+    if (!access.canAccess) {
       return res.status(403).json({
         success: false,
         message: "Bạn không có quyền thực thi sinh lịch từ mẫu.",
@@ -384,6 +448,12 @@ exports.runRecurringWorkScheduleNow = async (req, res) => {
     const template = await RecurringWorkSchedule.findById(id);
     if (!template) {
       return res.status(404).json({ success: false, message: "Không tìm thấy mẫu lịch." });
+    }
+    if (!access.canViewAll && String(template.createdBy) !== String(req.user._id)) {
+      return res.status(403).json({
+        success: false,
+        message: "Bạn chỉ có quyền chạy ngay mẫu lịch do chính mình tạo.",
+      });
     }
 
     let runDate = targetDate ? new Date(targetDate) : template.nextRunDate;
