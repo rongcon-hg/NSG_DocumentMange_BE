@@ -1097,11 +1097,11 @@ exports.importWorkSchedules = async (req, res) => {
     const currentUser = req.user;
     const roleInfo = await checkUserRole(currentUser);
 
-    // Quyền: Chỉ canDirectAdd (Hiệu trưởng, BGH, Manager, Admin)
-    if (!roleInfo.canDirectAdd) {
+    // Quyền: canDirectAdd (Hiệu trưởng, BGH, Manager, Admin), Cấp trưởng và Cấp phó
+    if (!roleInfo.canDirectAdd && !roleInfo.isCapTruong && !roleInfo.isCapPho) {
       return res.status(403).json({
         success: false,
-        message: "Bạn không có quyền import lịch công tác. Tính năng chỉ dành cho Hiệu trưởng và Manager.",
+        message: "Bạn không có quyền import lịch công tác.",
       });
     }
 
