@@ -31,12 +31,17 @@ const previewHandover = async (req, res) => {
       .populate("assignees", "name")
       .lean();
 
-    // 2. Tìm các văn bản được giao xử lý chưa xong
+    // 2. Tìm các văn bản được giao xử lý chưa xong (dùng $elemMatch để khớp đúng bản ghi của fromUserId)
     const pendingDocs = await Document.find({
-      "assignedToUsers.userId": fromUserId,
-      "assignedToUsers.onTime": { $in: ["pending", "onTime"] }
+      assignedToUsers: {
+        $elemMatch: {
+          userId: fromUserId,
+          onTime: { $in: ["pending", "onTime"] },
+        },
+      },
     })
       .select("docCode docNum year shortDescription deadlineDay urgency")
+      .sort({ createdAt: -1 })
       .lean();
 
     res.status(200).json({
@@ -60,7 +65,7 @@ const previewHandover = async (req, res) => {
  */
 const executeHandover = async (req, res) => {
   try {
-    const { fromUserId, toUserId, reason, transferTasks = true, transferDocuments = true, taskIds = [], docIds = [] } = req.body;
+    const { fromUserId, toUserId, reason, transferTasks = true, transferDocuments = true, taskIds, docIds } = req.body;
     const performedBy = req.user?.id || req.user?._id;
 
     if (!fromUserId || !toUserId) {
@@ -84,7 +89,8 @@ const executeHandover = async (req, res) => {
     let transferredDocs = [];
 
     // 1. Chuyển giao công việc (Tasks)
-    if (transferTasks) {
+    const hasExplicitTaskIds = Array.isArray(taskIds);
+    if (transferTasks && (!hasExplicitTaskIds || taskIds.length > 0)) {
       const taskQuery = {
         status: { $in: ["TODO", "IN_PROGRESS"] },
         $or: [
@@ -92,7 +98,7 @@ const executeHandover = async (req, res) => {
           { collaborators: fromUserId }
         ]
       };
-      if (Array.isArray(taskIds) && taskIds.length > 0) {
+      if (hasExplicitTaskIds) {
         taskQuery._id = { $in: taskIds };
       }
 
@@ -128,36 +134,64 @@ const executeHandover = async (req, res) => {
     }
 
     // 2. Chuyển giao văn bản đang xử lý (assignedToUsers)
-    if (transferDocuments) {
+    const hasExplicitDocIds = Array.isArray(docIds);
+    if (transferDocuments && (!hasExplicitDocIds || docIds.length > 0)) {
       const docQuery = {
-        "assignedToUsers.userId": fromUserId
+        assignedToUsers: {
+          $elemMatch: {
+            userId: fromUserId,
+            onTime: { $in: ["pending", "onTime"] },
+          },
+        },
       };
-      if (Array.isArray(docIds) && docIds.length > 0) {
+      if (hasExplicitDocIds) {
         docQuery._id = { $in: docIds };
       }
 
       const docsToTransfer = await Document.find(docQuery);
 
       for (const doc of docsToTransfer) {
-        let docModified = false;
-        const assignedItem = doc.assignedToUsers.find(a => a.userId.toString() === fromUserId);
+        const assignedItem = doc.assignedToUsers.find(
+          (a) => a.userId && a.userId.toString() === fromUserId.toString()
+        );
 
         if (assignedItem) {
-          // Thêm toUser nếu chưa có (chỉ sao chép onTime nếu người bàn giao thực sự là người chủ trì onTime !== null)
-          const targetOnTime = (assignedItem.onTime !== null && assignedItem.onTime !== undefined) ? assignedItem.onTime : null;
-          const receiverAssignment = doc.assignedToUsers.find(a => a.userId.toString() === toUserId);
+          // Chuyển trạng thái theo dõi xử lý (onTime) sang người nhận
+          const targetOnTime = (assignedItem.onTime !== null && assignedItem.onTime !== undefined)
+            ? assignedItem.onTime
+            : "pending";
+          const receiverAssignment = doc.assignedToUsers.find(
+            (a) => a.userId && a.userId.toString() === toUserId.toString()
+          );
+
           if (!receiverAssignment) {
             doc.assignedToUsers.push({
               userId: toUserId,
               status: "received",
               onTime: targetOnTime,
               isRead: false,
-              receivedDate: null
+              receivedDate: null,
             });
-            docModified = true;
-          } else if (targetOnTime !== null && receiverAssignment.onTime === null) {
+          } else if (targetOnTime !== null && (receiverAssignment.onTime === null || receiverAssignment.onTime === undefined)) {
             receiverAssignment.onTime = targetOnTime;
-            docModified = true;
+          }
+
+          // Giải phóng trách nhiệm xử lý của người bàn giao (onTime = null) để không còn tồn đọng
+          assignedItem.onTime = null;
+
+          // Nếu người bàn giao nằm trong executors (dạng User), chuyển sang người nhận
+          if (Array.isArray(doc.executors)) {
+            const hasToUserExecutor = doc.executors.some(
+              (ex) => ex.executorType === "User" && ex.executorId?.toString() === toUserId.toString()
+            );
+            doc.executors = doc.executors
+              .map((ex) => {
+                if (ex.executorType === "User" && ex.executorId?.toString() === fromUserId.toString()) {
+                  return hasToUserExecutor ? null : { executorType: "User", executorId: toUserId };
+                }
+                return ex;
+              })
+              .filter(Boolean);
           }
 
           // Cập nhật lịch sử văn bản
@@ -167,7 +201,7 @@ const executeHandover = async (req, res) => {
             actor: performedBy || fromUserId,
             forwardedTo: [toUserId],
             date: new Date(),
-            note: `Bàn giao theo dõi xử lý từ ${fromUser.name} sang ${toUser.name}. Lý do: ${reason || ""}`
+            note: `Bàn giao theo dõi xử lý từ ${fromUser.name} sang ${toUser.name}. Lý do: ${reason || ""}`,
           });
 
           await doc.save();
