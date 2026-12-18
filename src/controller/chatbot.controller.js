@@ -1,3 +1,9 @@
+const {
+  GEMINI_REQUEST_OPTIONS,
+  DEFAULT_GEMINI_MODELS,
+  fetchAvailableGeminiModels,
+  formatGeminiErrorMessage,
+} = require("../utils/geminiHelper");
 const { GoogleGenerativeAI, SchemaType } = require("@google/generative-ai");
 const ChatbotConfig = require("../models/chatbotConfig.model");
 const Task = require("../models/task.model");
@@ -67,15 +73,20 @@ const handleChat = async (req, res) => {
       return res.status(400).json({ success: false, message: "Tin nhắn không được để trống" });
     }
 
-    // Clean up history to meet Gemini requirements (must start with user, must alternate)
+    // Clean up history to meet Gemini requirements (must start with user, must alternate, non-empty text)
     let validHistory = [];
     if (Array.isArray(history)) {
       let lastRole = null;
       for (const msg of history) {
+        if (!msg || (msg.role !== 'user' && msg.role !== 'model')) continue;
+        const textPart = Array.isArray(msg.parts)
+          ? msg.parts.map(p => (typeof p?.text === 'string' ? p.text : '')).join('\n').trim()
+          : '';
+        if (!textPart) continue;
         if (msg.role === 'model' && validHistory.length === 0) continue;
         if (msg.role === lastRole) continue;
-        
-        validHistory.push(msg);
+
+        validHistory.push({ role: msg.role, parts: [{ text: textPart }] });
         lastRole = msg.role;
       }
       if (validHistory.length > 0 && validHistory[validHistory.length - 1].role === 'user') {
@@ -83,12 +94,13 @@ const handleChat = async (req, res) => {
       }
     }
 
-    const config = await ChatbotConfig.findOne();
-    if (!config || !config.isActive || !config.geminiApiKey) {
+    const config = await ChatbotConfig.findOne().lean();
+    const apiKey = (config?.geminiApiKey || process.env.GEMINI_API_KEY || "").trim();
+    if (!config || !config.isActive || !apiKey) {
       return res.status(403).json({ success: false, message: "Chatbot hiện đang bảo trì hoặc chưa được cấu hình." });
     }
 
-    const genAI = new GoogleGenerativeAI(config.geminiApiKey);
+    const genAI = new GoogleGenerativeAI(apiKey);
 
     let userName = "Người dùng";
     let userDataContext = "";
@@ -299,34 +311,46 @@ NGUYÊN TẮC TRẢ LỜI:
 3. Nếu mục đó có Tệp đính kèm (Drive file), BẮT BUỘC chèn đường link dạng Markdown: [Tên file](https://drive.google.com/file/d/MÃ_FILE/view) để người dùng có thể nhấp vào xem trực tiếp.
 4. Tuyệt đối không bịa đặt dữ liệu. Nếu không tìm thấy, hãy thông báo lịch sự rằng không tìm thấy kết quả phù hợp.`;
 
-    const { GEMINI_REQUEST_OPTIONS, DEFAULT_GEMINI_MODELS } = require("../utils/geminiHelper");
-    const candidateModels = Array.from(
-      new Set([config.model, ...DEFAULT_GEMINI_MODELS].filter(Boolean))
+    const configuredModel = typeof config?.model === "string" ? config.model.trim() : "";
+    let candidateModels = Array.from(
+      new Set([configuredModel, ...DEFAULT_GEMINI_MODELS].filter((m) => typeof m === "string" && m.trim().length > 0))
     );
 
     let chat = null;
-    let result = null;
+    let activeModelName = null;
     let response = null;
     let lastError = null;
 
-    for (const modelName of candidateModels) {
-      try {
-        const model = genAI.getGenerativeModel({
-          model: modelName,
-          systemInstruction,
-          tools
-        }, GEMINI_REQUEST_OPTIONS);
-        const currentChat = model.startChat({ history: validHistory });
-        const currentResult = await currentChat.sendMessage(message);
-        const currentResponse = await currentResult.response;
+    const trySendWithModels = async (modelList) => {
+      for (const modelName of modelList) {
+        try {
+          const currentModel = genAI.getGenerativeModel({
+            model: modelName,
+            systemInstruction,
+            tools
+          }, GEMINI_REQUEST_OPTIONS);
+          const currentChat = currentModel.startChat({ history: validHistory });
+          const currentResult = await currentChat.sendMessage(message);
+          const currentResponse = await currentResult.response;
 
-        chat = currentChat;
-        result = currentResult;
-        response = currentResponse;
-        break;
-      } catch (err) {
-        lastError = err;
-        console.warn(`[Chatbot] Thử model ${modelName} thất bại:`, err.message);
+          chat = currentChat;
+          activeModelName = modelName;
+          response = currentResponse;
+          return true;
+        } catch (err) {
+          lastError = err;
+          console.warn(`[Chatbot] Thử model ${modelName} thất bại:`, err.message);
+        }
+      }
+      return false;
+    };
+
+    let succeeded = await trySendWithModels(candidateModels);
+    if (!succeeded) {
+      const dynamicModels = await fetchAvailableGeminiModels(apiKey);
+      const extraModels = dynamicModels.filter((m) => !candidateModels.includes(m));
+      if (extraModels.length > 0) {
+        succeeded = await trySendWithModels(extraModels);
       }
     }
 
@@ -334,9 +358,14 @@ NGUYÊN TẮC TRẢ LỜI:
       throw lastError || new Error("Không thể khởi tạo hoặc gửi tin nhắn tới các model AI.");
     }
 
-    let finalAnswer = response.text();
+    let finalAnswer = "";
+    try {
+      finalAnswer = response.text() || "";
+    } catch {
+      finalAnswer = "";
+    }
 
-    const functionCalls = response.functionCalls();
+    const functionCalls = typeof response.functionCalls === "function" ? response.functionCalls() : [];
     
     if (functionCalls && functionCalls.length > 0) {
       const call = functionCalls[0];
@@ -715,19 +744,23 @@ NGUYÊN TẮC TRẢ LỜI:
           }
         }
         
-        // Gửi kết quả dữ liệu đã tra cứu để Gemini sinh câu trả lời tự nhiên
+        // Gửi kết quả dữ liệu đã tra cứu để Gemini sinh câu trả lời tự nhiên (không truyền tools để tránh lặp gọi tool)
         try {
           const synthesisPrompt = `Người dùng hỏi: "${message}"
-Dưới đây là kết quả tra cứu dữ liệu thực tế từ cơ sở dữ liệu hệ thống:
+Dưới đây là kết quả tra cứu dữ liệu thực tế từ cơ sở dữ liệu hệ thống (công cụ ${call.name}):
 ${JSON.stringify(functionResponseData, null, 2)}
 
-Hãy đóng vai trò là Trợ lý ảo NSG-Office của Trường Cao đẳng Bách khoa Nam Sài Gòn, tổng hợp và trả lời người dùng một cách rõ ràng, ngắn gọn, lịch sự và chính xác bằng tiếng Việt.`;
-          
-          const synthResult = await model.generateContent(synthesisPrompt);
+Hãy đóng vai trò là Trợ lý ảo NSG-Office của Trường Cao đẳng Bách khoa Nam Sài Gòn, tổng hợp và trả lời người dùng một cách rõ ràng, ngắn gọn, lịch sự và chính xác bằng tiếng Việt. Nếu có link tệp đính kèm, hãy chèn dạng [Tên file](link).`;
+
+          const synthModel = genAI.getGenerativeModel({
+            model: activeModelName,
+            systemInstruction
+          }, GEMINI_REQUEST_OPTIONS);
+          const synthResult = await synthModel.generateContent(synthesisPrompt);
           finalAnswer = synthResult.response.text();
         } catch (synthErr) {
           console.error("Synthesis error:", synthErr);
-          // Fallback thử chat.sendMessage
+          // Fallback thử chat.sendMessage với functionResponse
           try {
             const functionResponseResult = await chat.sendMessage([{
               functionResponse: {
@@ -740,7 +773,16 @@ Hãy đóng vai trò là Trợ lý ảo NSG-Office của Trường Cao đẳng B
             console.error("Function fallback error:", e2);
             if (Array.isArray(functionResponseData) && functionResponseData.length > 0) {
               finalAnswer = "Dưới đây là thông tin tra cứu từ hệ thống:\n" + functionResponseData.map((item, idx) => {
-                return `${idx + 1}. ${item.thoiGian || ''} - ${item.noiDung || ''} (Chủ trì: ${item.chuTri || ''}, Địa điểm: ${item.diaDiem || ''})`;
+                if (item.soHieu || item.trichYeu) {
+                  return `${idx + 1}. **${item.soHieu || 'Văn bản'}**: ${item.trichYeu || ''} (${item.tinhTrangQuaHan || item.trangThaiTraLoi || ''})`;
+                }
+                if (item.tieuDe && item.trangThai) {
+                  return `${idx + 1}. **${item.tieuDe}** - ${item.trangThai}${item.hanChot ? ` (Hạn: ${item.hanChot})` : ''}`;
+                }
+                if (item.noiDung) {
+                  return `${idx + 1}. ${item.thoiGian || ''} - ${item.noiDung} (Chủ trì: ${item.chuTri || ''}, Địa điểm: ${item.diaDiem || ''})`;
+                }
+                return `${idx + 1}. ${Object.values(item).filter(v => typeof v === 'string' && v).slice(0, 3).join(' - ')}`;
               }).join("\n");
             } else if (functionResponseData?.result) {
               finalAnswer = functionResponseData.result;
@@ -752,10 +794,15 @@ Hãy đóng vai trò là Trợ lý ảo NSG-Office của Trường Cao đẳng B
       }
     }
 
+    if (!finalAnswer || !finalAnswer.trim()) {
+      finalAnswer = "Xin lỗi, tôi chưa thể tổng hợp câu trả lời lúc này. Bạn vui lòng thử diễn đạt lại câu hỏi nhé.";
+    }
+
     res.status(200).json({ success: true, reply: finalAnswer });
   } catch (error) {
     console.error("Chatbot error:", error);
-    res.status(500).json({ success: false, message: "Lỗi kết nối tới AI Chatbot.", error: error.message });
+    const friendlyMessage = formatGeminiErrorMessage(error, "Lỗi kết nối tới AI Chatbot");
+    res.status(500).json({ success: false, message: friendlyMessage, error: error.message });
   }
 };
 
