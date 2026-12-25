@@ -29,6 +29,8 @@ const STATUS_LABELS = {
   CANCELLED: "Đã hủy",
 };
 
+const ACTIVE_NON_ADMIN_ROLES = ["bgh", "staff", "manager", "cappho", "chuyenvien", "captruong"];
+
 const normalizeViText = (str) =>
   String(str || "")
     .normalize("NFD")
@@ -127,7 +129,7 @@ const getLeaveSummary = async (req, res) => {
     const { department, search } = req.query;
     const canViewAll = isBghOrManagerOrAdmin(req.user);
 
-    const userFilter = { role: { $ne: null } };
+    const userFilter = { role: { $in: ACTIVE_NON_ADMIN_ROLES } };
     if (!canViewAll) {
       userFilter._id = req.user._id;
     } else if (department) {
@@ -316,7 +318,7 @@ const syncQuotasByLaborLaw = async (req, res) => {
     }
 
     const targetYear = Number(req.body?.year) || new Date().getFullYear();
-    const users = await User.find({ role: { $ne: null } }).select("_id name").lean();
+    const users = await User.find({ role: { $in: ACTIVE_NON_ADMIN_ROLES } }).select("_id name").lean();
     const existingQuotas = await LeaveQuota.find({ year: targetYear }).lean();
     const quotaMap = new Map(existingQuotas.map((q) => [String(q.user), q]));
 
@@ -558,7 +560,7 @@ ${docxText ? `\nNỘI DUNG ĐƠN XIN NGHỈ PHÉP:\n${docxText}` : ""}`;
     let matchedUser = null;
     if (parsed.employeeName) {
       const targetNorm = normalizeViText(parsed.employeeName);
-      const allUsers = await User.find({ role: { $ne: null } })
+      const allUsers = await User.find({ role: { $in: ACTIVE_NON_ADMIN_ROLES } })
         .select("_id name email department position")
         .populate("department", "departmentName")
         .populate("position", "positionName")
@@ -894,7 +896,7 @@ const exportLeaveExcel = async (req, res) => {
     const year = Number(req.query.year) || new Date().getFullYear();
     const canViewAll = isBghOrManagerOrAdmin(req.user);
 
-    const userFilter = { role: { $ne: null } };
+    const userFilter = { role: { $in: ACTIVE_NON_ADMIN_ROLES } };
     if (!canViewAll) {
       userFilter._id = req.user._id;
     } else if (req.query.department) {
