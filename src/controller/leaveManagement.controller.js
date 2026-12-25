@@ -221,36 +221,53 @@ const getLeaveSummary = async (req, res) => {
 
     const userIds = users.map((u) => u._id);
 
-    const [quotas, approvedRequests, pendingCounts] = await Promise.all([
+    const [quotas, usageAgg] = await Promise.all([
       LeaveQuota.find({ user: { $in: userIds }, year }).lean(),
-      LeaveRequest.find({
-        user: { $in: userIds },
-        year,
-        status: "APPROVED",
-      })
-        .select("user leaveType leaveDays deductAnnualLeave")
-        .lean(),
       LeaveRequest.aggregate([
-        { $match: { user: { $in: userIds }, year, status: "PENDING" } },
-        { $group: { _id: "$user", count: { $sum: 1 } } },
+        {
+          $match: {
+            user: { $in: userIds },
+            year,
+            status: { $in: ["APPROVED", "PENDING"] },
+          },
+        },
+        {
+          $group: {
+            _id: {
+              user: "$user",
+              status: "$status",
+              isAnnualDeduct: {
+                $and: [
+                  { $eq: ["$leaveType", "ANNUAL_LEAVE"] },
+                  { $ne: ["$deductAnnualLeave", false] },
+                ],
+              },
+            },
+            totalDays: { $sum: "$leaveDays" },
+            count: { $sum: 1 },
+          },
+        },
       ]),
     ]);
 
     const quotaMap = new Map(quotas.map((q) => [String(q.user), q]));
-    const pendingMap = new Map(pendingCounts.map((p) => [String(p._id), p.count]));
+    const pendingMap = new Map();
     const usageMap = new Map();
 
-    approvedRequests.forEach((r) => {
-      const uid = String(r.user);
+    usageAgg.forEach((row) => {
+      const uid = String(row._id.user);
+      if (row._id.status === "PENDING") {
+        pendingMap.set(uid, (pendingMap.get(uid) || 0) + (row.count || 0));
+        return;
+      }
       const cur = usageMap.get(uid) || { usedAnnualDays: 0, usedOtherDays: 0, requestCount: 0 };
-      const days = Number(r.leaveDays) || 0;
-      const shouldDeduct = r.leaveType === "ANNUAL_LEAVE" && r.deductAnnualLeave !== false;
-      if (shouldDeduct) {
+      const days = Number(row.totalDays) || 0;
+      if (row._id.isAnnualDeduct) {
         cur.usedAnnualDays += days;
       } else {
         cur.usedOtherDays += days;
       }
-      cur.requestCount += 1;
+      cur.requestCount += row.count || 0;
       usageMap.set(uid, cur);
     });
 
@@ -479,6 +496,7 @@ const getLeaveRequests = async (req, res) => {
     }
 
     const requests = await LeaveRequest.find(query)
+      .select("-history -attachment.localPath")
       .populate("user", "name email")
       .populate("department", "departmentName")
       .populate("createdBy", "name")

@@ -120,6 +120,9 @@ const leaveRequestSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
-leaveRequestSchema.index({ year: 1, status: 1, leaveType: 1 });
+leaveRequestSchema.index({ year: 1, status: 1, leaveType: 1, startDate: -1 });
+leaveRequestSchema.index({ year: 1, startDate: -1, createdAt: -1 });
+leaveRequestSchema.index({ year: 1, department: 1, startDate: -1, createdAt: -1 });
+leaveRequestSchema.index({ user: 1, year: 1, status: 1, startDate: -1 });
 
 module.exports = mongoose.model("LeaveRequest", leaveRequestSchema);

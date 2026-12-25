@@ -55,5 +55,6 @@ const leaveQuotaSchema = new mongoose.Schema(
 );
 
 leaveQuotaSchema.index({ user: 1, year: 1 }, { unique: true });
+leaveQuotaSchema.index({ year: 1, user: 1 });
 
 module.exports = mongoose.model("LeaveQuota", leaveQuotaSchema);

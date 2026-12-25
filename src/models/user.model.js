@@ -155,6 +155,8 @@ const userSchema = new mongoose.Schema({
 userSchema.index({ position: 1 });
 userSchema.index({ department: 1 });
 userSchema.index({ role: 1 });
+userSchema.index({ role: 1, name: 1 });
+userSchema.index({ department: 1, role: 1, name: 1 });
 
 
 
