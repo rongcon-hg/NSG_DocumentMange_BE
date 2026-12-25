@@ -1330,20 +1330,22 @@ const getDocumentsBySentBy = async (req, res) => {
         });
       }
   
-      const documents = await Document.find({ sentBy: userId })
-        .populate("docVariant")
-        .populate("signer", "name email")
-        .populate("position", "positionName")
-        .populate("departments", "departmentName")
-        .populate("executors.executorId", "name")
-        .populate("assignedToUsers.userId", "name email")
-        .populate("sentBy", "name")
-        .populate("unit", "unitName")
-        .sort({ createdAt: -1 })
-        .skip((pageNumber - 1) * pageSize)
-        .limit(pageSize);
-  
-      const totalDocuments = await Document.countDocuments({ sentBy: userId });
+      const [documents, totalDocuments] = await Promise.all([
+        Document.find({ sentBy: userId })
+          .populate("docVariant", "docVariantName docVariantCode")
+          .populate("signer", "name email")
+          .populate("position", "positionName")
+          .populate("departments", "departmentName")
+          .populate("executors.executorId", "name")
+          .populate("assignedToUsers.userId", "name email")
+          .populate("sentBy", "name")
+          .populate("unit", "unitName")
+          .sort({ createdAt: -1 })
+          .skip((pageNumber - 1) * pageSize)
+          .limit(pageSize)
+          .lean(),
+        Document.countDocuments({ sentBy: userId }),
+      ]);
       const totalPages = Math.ceil(totalDocuments / pageSize);
   
       res.status(200).json({
@@ -1455,7 +1457,9 @@ const getDeadlineStatusCounts = async (req, res) => {
     const documents = await Document.find({
       "assignedToUsers.userId": new mongoose.Types.ObjectId(userId),
       deadlineDay: { $ne: null }
-    });
+    })
+      .select("deadlineDay assignedToUsers")
+      .lean();
 
     let soonCount = 0;
     let dueTodayCount = 0;

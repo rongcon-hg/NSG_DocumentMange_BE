@@ -191,9 +191,13 @@ const documentSchema = new mongoose.Schema(
 
 documentSchema.index({ "assignedToUsers.userId": 1, createdAt: -1 });
 documentSchema.index({ createdAt: -1 });
-documentSchema.index({ docType: 1 });
-documentSchema.index({ sentBy: 1 });
+documentSchema.index({ docType: 1, createdAt: -1 });
+documentSchema.index({ docType: 1, year: 1, createdAt: -1 });
+documentSchema.index({ docType: 1, docVariant: 1, year: 1 });
+documentSchema.index({ sentBy: 1, createdAt: -1 });
+documentSchema.index({ sentBy: 1, docType: 1, createdAt: -1 });
 documentSchema.index({ "assignedToUsers.userId": 1, "assignedToUsers.isRead": 1 });
+documentSchema.index({ "assignedToUsers.userId": 1, deadlineDay: 1 });
 
 documentSchema.index(
   {
