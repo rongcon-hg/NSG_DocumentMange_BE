@@ -1818,6 +1818,9 @@ const evaluateTask = async (req, res) => {
     }
 };
 
+const kpiStatsCache = new Map();
+const KPI_CACHE_TTL_MS = 60 * 1000;
+
 const getKpiStats = async (req, res) => {
     try {
         const currentUser = req.user;
@@ -1921,6 +1924,16 @@ const getKpiStats = async (req, res) => {
         }
 
         const summaryOnly = req.query.summaryOnly === "1";
+        const kpiCacheKey = summaryOnly
+            ? `${isBGH ? "BGH" : isCapTruong ? `CT:${departmentId || ""}` : `U:${userId || ""}`}|${targetYear}|${month || ""}|${quarter || ""}|${departmentId || ""}|${userId || ""}`
+            : null;
+        if (kpiCacheKey && kpiStatsCache.has(kpiCacheKey)) {
+            const cached = kpiStatsCache.get(kpiCacheKey);
+            if (Date.now() - cached.ts < KPI_CACHE_TTL_MS) {
+                return res.status(200).json(cached.payload);
+            }
+            kpiStatsCache.delete(kpiCacheKey);
+        }
 
         const users = await User.find(userFilter)
             .select(
@@ -1935,7 +1948,8 @@ const getKpiStats = async (req, res) => {
         const userIds = users.map(u => u._id.toString());
 
         let taskQuery = { ...dateFilter };
-        if (userIds.length > 0) {
+        const needsUserMatch = !(isBGH && !departmentId && (!userId || userId === "ALL"));
+        if (needsUserMatch && userIds.length > 0) {
             const userMatch = {
                 $or: [
                     { assignees: { $in: userIds } },
@@ -2488,7 +2502,7 @@ const getKpiStats = async (req, res) => {
             : 0;
         const totalExceededTasks = userStats.reduce((sum, u) => sum + (u.totalExceededTasks || 0), 0);
 
-        res.status(200).json({
+        const responsePayload = {
             success: true,
             data: {
                 summary: {
@@ -2506,7 +2520,17 @@ const getKpiStats = async (req, res) => {
                 },
                 leaderboard: userStats
             }
-        });
+        };
+
+        if (kpiCacheKey) {
+            if (kpiStatsCache.size >= 100) {
+                const oldestKey = kpiStatsCache.keys().next().value;
+                kpiStatsCache.delete(oldestKey);
+            }
+            kpiStatsCache.set(kpiCacheKey, { ts: Date.now(), payload: responsePayload });
+        }
+
+        res.status(200).json(responsePayload);
     } catch (error) {
         console.error("Error calculating KPI stats:", error);
         res.status(500).json({ success: false, message: "Server Error", error: error.message });
