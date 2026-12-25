@@ -262,6 +262,11 @@ onlineRecordSchema.pre("save", async function (next) {
   next();
 });
 
+onlineRecordSchema.index({ sender: 1, createdAt: -1 });
+onlineRecordSchema.index({ recipients: 1, status: 1, createdAt: -1 });
+onlineRecordSchema.index({ status: 1, createdAt: -1 });
+onlineRecordSchema.index({ department: 1, createdAt: -1 });
+
 const OnlineRecord = mongoose.model("OnlineRecord", onlineRecordSchema);
 
 module.exports = OnlineRecord;

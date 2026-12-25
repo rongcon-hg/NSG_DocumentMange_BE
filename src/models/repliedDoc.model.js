@@ -191,5 +191,10 @@ replySchema.pre("save", async function (next) {
 
 
 
+replySchema.index({ status: 1, replyAt: -1 });
+replySchema.index({ intendedRecipient: 1, status: 1, replyAt: -1 });
+replySchema.index({ replyBy: 1, replyAt: -1 });
+replySchema.index({ repliedDoc: 1, replyAt: -1 });
+
 const RepliedDoc = mongoose.model("RepliedDoc", replySchema);
 module.exports = RepliedDoc;

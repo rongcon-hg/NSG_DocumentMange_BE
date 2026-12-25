@@ -63,4 +63,7 @@ const commentSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
+commentSchema.index({ targetType: 1, targetId: 1, createdAt: -1 });
+commentSchema.index({ sender: 1, createdAt: -1 });
+
 module.exports = mongoose.model("Comment", commentSchema);

@@ -156,4 +156,8 @@ approvalDocumentSchema.pre("save", async function(next) {
     next();
 });
 
+approvalDocumentSchema.index({ status: 1, createdAt: -1 });
+approvalDocumentSchema.index({ creator: 1, createdAt: -1 });
+approvalDocumentSchema.index({ "signSteps.assignee": 1, status: 1 });
+
 module.exports = mongoose.model("ApprovalDocument", approvalDocumentSchema);

@@ -264,4 +264,8 @@ vehicleBookingSchema.pre("save", async function (next) {
   next();
 });
 
+vehicleBookingSchema.index({ approvalStatus: 1, createdAt: -1 });
+vehicleBookingSchema.index({ targetApprover: 1, approvalStatus: 1, createdAt: -1 });
+vehicleBookingSchema.index({ requester: 1, createdAt: -1 });
+
 module.exports = mongoose.model("VehicleBooking", vehicleBookingSchema);
