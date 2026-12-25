@@ -273,6 +273,11 @@ const phuLuc1BRoutes = require('./src/routes/phuLuc1B.routes');
 app.use('/api/pl1b', phuLuc1BRoutes);
 app.use('/pl1b', phuLuc1BRoutes);
 
+// Leave Management (Quản lý nghỉ phép & AI trích xuất đơn) routes
+const leaveManagementRoutes = require('./src/routes/leaveManagement.routes');
+app.use('/api/leave-management', leaveManagementRoutes);
+app.use('/leave-management', leaveManagementRoutes);
+
 // Cron endpoint for Vercel
 const cronRoutes = require('./src/routes/cronRoutes');
 app.use('/api/cron', cronRoutes);
