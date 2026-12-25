@@ -215,5 +215,15 @@ const taskSchema = new mongoose.Schema(
   }
 );
 
+taskSchema.index({ status: 1, endDate: -1 });
+taskSchema.index({ endDate: 1 });
+taskSchema.index({ completedAt: 1 });
+taskSchema.index({ assignees: 1 });
+taskSchema.index({ collaborators: 1 });
+taskSchema.index({ createdBy: 1 });
+taskSchema.index({ "subtasks.assignee": 1 });
+taskSchema.index({ "subtasks.assignees": 1 });
+taskSchema.index({ updatedAt: -1, completedAt: -1, startDate: -1 });
+
 const Task = mongoose.model("Task", taskSchema);
 module.exports = Task;

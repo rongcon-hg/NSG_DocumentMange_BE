@@ -675,6 +675,28 @@ const getTasks = async (req, res) => {
             }
         }
 
+        if (req.query.statsOnly === "1") {
+            const agg = await Task.aggregate([
+                { $match: filter },
+                { $group: { _id: "$status", count: { $sum: 1 } } }
+            ]);
+            const counts = { TODO: 0, IN_PROGRESS: 0, DONE: 0 };
+            agg.forEach((row) => {
+                if (row._id && counts[row._id] !== undefined) {
+                    counts[row._id] = row.count || 0;
+                }
+            });
+            return res.status(200).json({
+                success: true,
+                stats: {
+                    total: counts.TODO + counts.IN_PROGRESS + counts.DONE,
+                    todo: counts.TODO,
+                    inProgress: counts.IN_PROGRESS,
+                    done: counts.DONE,
+                },
+            });
+        }
+
         const tasks = await populateTaskFields(Task.find(filter))
             .sort({ updatedAt: -1, completedAt: -1, startDate: -1 });
 
@@ -1900,8 +1922,14 @@ const getKpiStats = async (req, res) => {
             }
         }
 
+        const summaryOnly = req.query.summaryOnly === "1";
+
         const users = await User.find(userFilter)
-            .select("name email birthDate partyPosition unionPosition department position role signature")
+            .select(
+                summaryOnly
+                    ? "name email department position role"
+                    : "name email birthDate partyPosition unionPosition department position role signature"
+            )
             .populate("department", "departmentName departmentCode")
             .populate("position", "positionName")
             .lean();
@@ -1931,17 +1959,23 @@ const getKpiStats = async (req, res) => {
             }
         }
 
-        const tasks = await Task.find(taskQuery)
-            .populate("assignees", "name email department")
-            .populate("collaborators", "name email department")
-            .populate("createdBy", "name email department")
-            .populate("evaluation.evaluatedBy", "name email")
-            .populate("subtasks.assignee", "name email department")
-            .populate("subtasks.assignees", "name email department")
-            .populate("subtasks.assigneeStatuses.user", "name email")
-            .populate("subtasks.evaluation.evaluatedBy", "name email")
-            .populate("history.user", "name email")
-            .lean();
+        const tasks = summaryOnly
+            ? await Task.find(taskQuery)
+                  .select(
+                      "title status taskType baseScore difficultyRate startDate endDate completedAt updatedAt assignees collaborators createdBy assigneeStatuses evaluation subtasks.status subtasks.assignee subtasks.assignees subtasks.assigneeStatuses subtasks.endDate subtasks.completedAt subtasks.updatedAt subtasks.evaluation history.details history.timestamp"
+                  )
+                  .lean()
+            : await Task.find(taskQuery)
+                  .populate("assignees", "name email department")
+                  .populate("collaborators", "name email department")
+                  .populate("createdBy", "name email department")
+                  .populate("evaluation.evaluatedBy", "name email")
+                  .populate("subtasks.assignee", "name email department")
+                  .populate("subtasks.assignees", "name email department")
+                  .populate("subtasks.assigneeStatuses.user", "name email")
+                  .populate("subtasks.evaluation.evaluatedBy", "name email")
+                  .populate("history.user", "name email")
+                  .lean();
 
         // Khởi tạo bảng thống kê người dùng theo Phụ lục 4
         const userStatsMap = {};
@@ -2246,7 +2280,7 @@ const getKpiStats = async (req, res) => {
                 if (isExceeded) stat.totalExceededTasks += 1;
                 if (bonusScore > 0) stat.totalBonusScore += bonusScore;
 
-                stat.details.push({
+                if (!summaryOnly) stat.details.push({
                     taskId: task._id,
                     title: task.title,
                     description: task.description || '',
