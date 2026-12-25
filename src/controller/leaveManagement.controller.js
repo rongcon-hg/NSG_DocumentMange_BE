@@ -1120,15 +1120,45 @@ const exportLeaveExcel = async (req, res) => {
       .lean();
 
     const userIds = users.map((u) => u._id);
-    const [quotas, requests] = await Promise.all([
+    const [quotas, allApprovedRequests, rawRequests] = await Promise.all([
       LeaveQuota.find({ user: { $in: userIds }, year }).lean(),
-      LeaveRequest.find({ user: { $in: userIds }, year }).sort({ startDate: -1 }).lean(),
+      LeaveRequest.find({ user: { $in: userIds }, year, status: "APPROVED" }).lean(),
+      LeaveRequest.find({
+        user: { $in: userIds },
+        year,
+        ...(req.query.leaveType ? { leaveType: req.query.leaveType } : {}),
+        ...(req.query.status ? { status: req.query.status } : {}),
+      })
+        .sort({ startDate: -1 })
+        .lean(),
     ]);
+
+    const searchTerm = normalizeViText(req.query.search);
+    const filteredUsers = (searchTerm
+      ? users.filter((u) =>
+          normalizeViText(
+            `${u.name || ""} ${u.email || ""} ${u.department?.departmentName || ""} ${u.position?.positionName || ""}`
+          ).includes(searchTerm)
+        )
+      : users
+    ).sort((a, b) => {
+      const da = a.department?.departmentName || "Chưa phân bổ";
+      const db = b.department?.departmentName || "Chưa phân bổ";
+      const cmp = da.localeCompare(db, "vi");
+      return cmp !== 0 ? cmp : (a.name || "").localeCompare(b.name || "", "vi");
+    });
+
+    const filteredRequests = searchTerm
+      ? rawRequests.filter((r) =>
+          normalizeViText(
+            `${r.userName || ""} ${r.departmentName || ""} ${r.reason || ""} ${r.handoverNote || ""}`
+          ).includes(searchTerm)
+        )
+      : rawRequests;
 
     const quotaMap = new Map(quotas.map((q) => [String(q.user), q]));
     const usageMap = new Map();
-    requests.forEach((r) => {
-      if (r.status !== "APPROVED") return;
+    allApprovedRequests.forEach((r) => {
       const uid = String(r.user);
       const cur = usageMap.get(uid) || { annual: 0, other: 0 };
       if (r.leaveType === "ANNUAL_LEAVE" && r.deductAnnualLeave !== false) {
@@ -1160,7 +1190,7 @@ const exportLeaveExcel = async (req, res) => {
     wsSummary.getRow(1).fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF1E3A8A" } };
     wsSummary.getRow(1).alignment = { horizontal: "center", vertical: "middle", wrapText: true };
 
-    users.forEach((u, idx) => {
+    filteredUsers.forEach((u, idx) => {
       const q = quotaMap.get(String(u._id));
       const usage = usageMap.get(String(u._id)) || { annual: 0, other: 0 };
       const base = q ? Number(q.baseDays ?? 12) : 12;
@@ -1204,7 +1234,7 @@ const exportLeaveExcel = async (req, res) => {
     wsRequests.getRow(1).alignment = { horizontal: "center", vertical: "middle", wrapText: true };
 
     const fmtDate = (d) => (d ? new Date(d).toLocaleDateString("vi-VN") : "");
-    requests.forEach((r, idx) => {
+    filteredRequests.forEach((r, idx) => {
       wsRequests.addRow({
         stt: idx + 1,
         name: r.userName,
