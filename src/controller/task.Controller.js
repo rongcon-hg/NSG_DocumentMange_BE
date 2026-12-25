@@ -113,7 +113,7 @@ function getSubtaskAssigneeIds(subtask) {
     return Array.from(idSet);
 }
 
-// Helper chuẩn hóa populate đầy đủ thông tin Task & Subtasks
+// Helper chuẩn hóa populate đầy đủ thông tin Task & Subtasks (cho chi tiết 1 Task)
 function populateTaskFields(query) {
     return query
         .populate("assignees", "name email emailNotifications")
@@ -128,6 +128,23 @@ function populateTaskFields(query) {
         .populate("subtasks.createdBy", "name email")
         .populate("subtasks.history.user", "name email")
         .populate("assigneeStatuses.user", "name email avatar");
+}
+
+// Helper nhẹ hơn cho danh sách Task (/tasks): giảm payload avatar/emailNotifications và dùng .lean()
+function populateTaskListFields(query) {
+    return query
+        .populate("assignees", "name email")
+        .populate("collaborators", "name email")
+        .populate("createdBy", "name email")
+        .populate("history.user", "name")
+        .populate("evaluation.evaluatedBy", "name")
+        .populate("relatedDocument", "docCode docNum shortDescription title docVariant sentBy")
+        .populate("subtasks.assignee", "name email")
+        .populate("subtasks.assignees", "name email")
+        .populate("subtasks.assigneeStatuses.user", "name")
+        .populate("subtasks.createdBy", "name")
+        .populate("assigneeStatuses.user", "name")
+        .lean();
 }
 
 // Chuẩn hóa 1 subtask khi khởi tạo hoặc đồng bộ dữ liệu nhiều người thực hiện
@@ -695,7 +712,7 @@ const getTasks = async (req, res) => {
             });
         }
 
-        const tasks = await populateTaskFields(Task.find(filter))
+        const tasks = await populateTaskListFields(Task.find(filter))
             .sort({ updatedAt: -1, completedAt: -1, startDate: -1 });
 
         res.status(200).json({ success: true, data: tasks });
