@@ -50,6 +50,23 @@ const isBghOrManagerOrAdmin = (user) => {
   return role === "admin" || role === "manager" || role === "bgh";
 };
 
+const isDeptLeader = (user) => {
+  const role = String(user?.role || "").toLowerCase();
+  return role === "captruong" || role === "cappho";
+};
+
+const getUserDeptId = (user) => String(user?.department?._id || user?.department || "");
+
+const canManageUserLeaveRequest = (actor, targetDepartmentId, targetUserId) => {
+  if (isLeaveManagerOrAdmin(actor)) return true;
+  if (String(actor?._id || "") === String(targetUserId || "")) return true;
+  if (isDeptLeader(actor)) {
+    const actorDeptId = getUserDeptId(actor);
+    return Boolean(actorDeptId && String(targetDepartmentId || "") === actorDeptId);
+  }
+  return false;
+};
+
 /**
  * Tính số ngày phép tăng thêm theo thâm niên (Điều 114 BLLĐ 2019: cứ đủ 5 năm +1 ngày)
  */
@@ -128,12 +145,16 @@ const getLeaveSummary = async (req, res) => {
     const year = Number(req.query.year) || new Date().getFullYear();
     const { department, search } = req.query;
     const canViewAll = isBghOrManagerOrAdmin(req.user);
+    const deptLeader = isDeptLeader(req.user);
+    const actorDeptId = getUserDeptId(req.user);
 
     const userFilter = { role: { $in: ACTIVE_NON_ADMIN_ROLES } };
-    if (!canViewAll) {
+    if (canViewAll) {
+      if (department) userFilter.department = department;
+    } else if (deptLeader && actorDeptId) {
+      userFilter.department = actorDeptId;
+    } else {
       userFilter._id = req.user._id;
-    } else if (department) {
-      userFilter.department = department;
     }
 
     const users = await User.find(userFilter)
@@ -231,6 +252,11 @@ const getLeaveSummary = async (req, res) => {
       year,
       data: summaryList,
       canManage: isLeaveManagerOrAdmin(req.user),
+      canManageQuotas: isLeaveManagerOrAdmin(req.user),
+      canViewAll,
+      isDeptLeader: deptLeader,
+      userDepartmentId: actorDeptId,
+      currentUserId: String(req.user._id),
     });
   } catch (error) {
     console.error("Lỗi getLeaveSummary:", error);
@@ -368,14 +394,19 @@ const getLeaveRequests = async (req, res) => {
   try {
     const { year, department, userId, leaveType, status, search } = req.query;
     const canViewAll = isBghOrManagerOrAdmin(req.user);
+    const deptLeader = isDeptLeader(req.user);
+    const actorDeptId = getUserDeptId(req.user);
 
     const query = {};
     if (year) query.year = Number(year);
-    if (!canViewAll) {
-      query.user = req.user._id;
-    } else {
+    if (canViewAll) {
       if (userId) query.user = userId;
       if (department) query.department = department;
+    } else if (deptLeader && actorDeptId) {
+      query.department = actorDeptId;
+      if (userId) query.user = userId;
+    } else {
+      query.user = req.user._id;
     }
     if (leaveType) query.leaveType = leaveType;
     if (status) query.status = status;
@@ -401,6 +432,9 @@ const getLeaveRequests = async (req, res) => {
       success: true,
       data: requests,
       total: requests.length,
+      canManage: isLeaveManagerOrAdmin(req.user),
+      isDeptLeader: deptLeader,
+      currentUserId: String(req.user._id),
     });
   } catch (error) {
     console.error("Lỗi getLeaveRequests:", error);
@@ -414,13 +448,6 @@ const getLeaveRequests = async (req, res) => {
  */
 const parseLeaveFormWithAI = async (req, res) => {
   try {
-    if (!isLeaveManagerOrAdmin(req.user)) {
-      return res.status(403).json({
-        success: false,
-        message: "Chỉ Manager hoặc Admin mới có quyền sử dụng AI phân tích đơn nghỉ phép.",
-      });
-    }
-
     const file = req.file;
     if (!file || !file.buffer) {
       return res.status(400).json({
@@ -556,11 +583,20 @@ ${docxText ? `\nNỘI DUNG ĐƠN XIN NGHỈ PHÉP:\n${docxText}` : ""}`;
     }
     const parsed = JSON.parse(jsonMatch[0]);
 
-    // Tự động ghép nhân sự trong DB theo tên
+    // Tự động ghép nhân sự trong DB theo tên (trong phạm vi quyền của người dùng)
     let matchedUser = null;
     if (parsed.employeeName) {
       const targetNorm = normalizeViText(parsed.employeeName);
-      const allUsers = await User.find({ role: { $in: ACTIVE_NON_ADMIN_ROLES } })
+      const matchFilter = { role: { $in: ACTIVE_NON_ADMIN_ROLES } };
+      if (!isLeaveManagerOrAdmin(req.user)) {
+        const actorDeptId = getUserDeptId(req.user);
+        if (isDeptLeader(req.user) && actorDeptId) {
+          matchFilter.department = actorDeptId;
+        } else {
+          matchFilter._id = req.user._id;
+        }
+      }
+      const allUsers = await User.find(matchFilter)
         .select("_id name email department position")
         .populate("department", "departmentName")
         .populate("position", "positionName")
@@ -642,15 +678,8 @@ const uploadAttachmentToDrive = async (file, userName) => {
  */
 const createLeaveRequest = async (req, res) => {
   try {
-    if (!isLeaveManagerOrAdmin(req.user)) {
-      return res.status(403).json({
-        success: false,
-        message: "Chỉ Manager hoặc Admin mới có quyền cập nhật đơn xin nghỉ phép.",
-      });
-    }
-
     const {
-      userId,
+      userId: rawUserId,
       leaveType = "ANNUAL_LEAVE",
       startDate,
       endDate,
@@ -664,6 +693,8 @@ const createLeaveRequest = async (req, res) => {
       aiSummary = "",
       aiModel = "",
     } = req.body;
+
+    const userId = rawUserId || req.user._id;
 
     if (!userId || !startDate || !endDate) {
       return res.status(400).json({
@@ -679,6 +710,13 @@ const createLeaveRequest = async (req, res) => {
 
     if (!targetUser) {
       return res.status(404).json({ success: false, message: "Không tìm thấy nhân sự." });
+    }
+
+    if (!canManageUserLeaveRequest(req.user, targetUser.department?._id, targetUser._id)) {
+      return res.status(403).json({
+        success: false,
+        message: "Bạn chỉ có quyền cập nhật đơn nghỉ phép cho bản thân hoặc thành viên thuộc đơn vị mình (đối với Cấp trưởng/Cấp phó).",
+      });
     }
 
     const parsedStart = new Date(startDate);
@@ -768,17 +806,17 @@ const createLeaveRequest = async (req, res) => {
  */
 const updateLeaveRequest = async (req, res) => {
   try {
-    if (!isLeaveManagerOrAdmin(req.user)) {
-      return res.status(403).json({
-        success: false,
-        message: "Chỉ Manager hoặc Admin mới có quyền chỉnh sửa đơn nghỉ phép.",
-      });
-    }
-
     const { id } = req.params;
     const record = await LeaveRequest.findById(id);
     if (!record) {
       return res.status(404).json({ success: false, message: "Không tìm thấy đơn nghỉ phép." });
+    }
+
+    if (!canManageUserLeaveRequest(req.user, record.department, record.user)) {
+      return res.status(403).json({
+        success: false,
+        message: "Bạn không có quyền chỉnh sửa đơn nghỉ phép này.",
+      });
     }
 
     const {
@@ -862,18 +900,20 @@ const updateLeaveRequest = async (req, res) => {
  */
 const deleteLeaveRequest = async (req, res) => {
   try {
-    if (!isLeaveManagerOrAdmin(req.user)) {
+    const { id } = req.params;
+    const existing = await LeaveRequest.findById(id);
+    if (!existing) {
+      return res.status(404).json({ success: false, message: "Không tìm thấy đơn nghỉ phép." });
+    }
+
+    if (!canManageUserLeaveRequest(req.user, existing.department, existing.user)) {
       return res.status(403).json({
         success: false,
-        message: "Chỉ Manager hoặc Admin mới có quyền xóa đơn nghỉ phép.",
+        message: "Bạn không có quyền xóa đơn nghỉ phép này.",
       });
     }
 
-    const { id } = req.params;
     const record = await LeaveRequest.findByIdAndDelete(id);
-    if (!record) {
-      return res.status(404).json({ success: false, message: "Không tìm thấy đơn nghỉ phép." });
-    }
 
     const balance = await computeUserLeaveBalance(record.user, record.year);
     return res.status(200).json({
@@ -895,12 +935,16 @@ const exportLeaveExcel = async (req, res) => {
   try {
     const year = Number(req.query.year) || new Date().getFullYear();
     const canViewAll = isBghOrManagerOrAdmin(req.user);
+    const deptLeader = isDeptLeader(req.user);
+    const actorDeptId = getUserDeptId(req.user);
 
     const userFilter = { role: { $in: ACTIVE_NON_ADMIN_ROLES } };
-    if (!canViewAll) {
+    if (canViewAll) {
+      if (req.query.department) userFilter.department = req.query.department;
+    } else if (deptLeader && actorDeptId) {
+      userFilter.department = actorDeptId;
+    } else {
       userFilter._id = req.user._id;
-    } else if (req.query.department) {
-      userFilter.department = req.query.department;
     }
 
     const users = await User.find(userFilter)
