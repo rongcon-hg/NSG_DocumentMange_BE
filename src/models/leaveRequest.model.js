@@ -97,6 +97,7 @@ const leaveRequestSchema = new mongoose.Schema(
       mimeType: { type: String, default: "" },
       size: { type: Number, default: 0 },
       fileUrl: { type: String, default: "" },
+      localPath: { type: String, default: "" },
     },
     aiExtracted: {
       used: { type: Boolean, default: false },

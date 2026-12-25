@@ -9,6 +9,7 @@ router.put("/quota/:userId", verifyToken, controller.upsertLeaveQuota);
 router.post("/quota/sync", verifyToken, controller.syncQuotasByLaborLaw);
 
 router.get("/requests", verifyToken, controller.getLeaveRequests);
+router.get("/requests/:id/attachment", verifyToken, controller.downloadLeaveAttachment);
 router.post("/parse-ai", verifyToken, upload.single("file"), controller.parseLeaveFormWithAI);
 router.post("/requests", verifyToken, upload.single("file"), controller.createLeaveRequest);
 router.put("/requests/:id", verifyToken, upload.single("file"), controller.updateLeaveRequest);

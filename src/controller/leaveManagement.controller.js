@@ -1,6 +1,8 @@
 const { GoogleGenerativeAI } = require("@google/generative-ai");
 const { google } = require("googleapis");
 const { Readable } = require("stream");
+const fs = require("fs");
+const path = require("path");
 const ExcelJS = require("exceljs");
 const mammoth = require("mammoth");
 const LeaveQuota = require("../models/leaveQuota.model");
@@ -51,8 +53,58 @@ const isBghOrManagerOrAdmin = (user) => {
 };
 
 const isDeptLeader = (user) => {
+  if (!user) return false;
   const role = String(user?.role || "").toLowerCase();
-  return role === "captruong" || role === "cappho";
+  if (["admin", "manager", "bgh", "chuyenvien"].includes(role)) return false;
+  if (role === "captruong" || role === "cappho") return true;
+
+  const posName = String(user?.position?.positionName || "").toLowerCase().trim();
+  const posCode = String(
+    user?.position?.abbreviation || user?.position?.code || user?.position?.positionCode || ""
+  )
+    .toUpperCase()
+    .trim();
+
+  if (!posName && !posCode) return false;
+  if (posName.includes("nguyên") || posName.includes("cựu") || ["NHT", "NPHT"].includes(posCode)) {
+    return false;
+  }
+  if (
+    posName.includes("tổ trưởng") ||
+    posName.includes("tổ phó") ||
+    posName.includes("tổ chuyên môn") ||
+    posName.includes("bộ môn") ||
+    ["TTCM", "TPCM", "TTBM", "TPBM", "TCM", "BM", "GV", "CV", "NV"].includes(posCode) ||
+    /^(giảng viên|chuyên viên|nhân viên|viên chức|kế toán|thủ quỹ|văn thư|thư ký|bảo vệ|tạp vụ)/i.test(posName)
+  ) {
+    return false;
+  }
+  if (posName.includes("hiệu trưởng")) return false;
+
+  if (["TP", "TK", "GD", "BT", "TB", "PTP", "PTK", "PGD", "PBT", "PTB"].includes(posCode)) {
+    return true;
+  }
+  return (
+    posName.includes("trưởng phòng") ||
+    posName.includes("trưởng khoa") ||
+    posName.includes("trưởng ban") ||
+    posName.includes("trưởng trung tâm") ||
+    posName.includes("giám đốc") ||
+    posName.includes("bí thư đoàn") ||
+    posName.includes("phó bí thư")
+  );
+};
+
+const resolveActorWithPosition = async (reqUser) => {
+  if (!reqUser?._id) return reqUser;
+  if (reqUser.position && typeof reqUser.position === "object" && reqUser.position.positionName !== undefined) {
+    return reqUser;
+  }
+  const fresh = await User.findById(reqUser._id)
+    .select("_id name role department position")
+    .populate("position", "positionName positionCode abbreviation")
+    .lean();
+  return fresh || reqUser;
 };
 
 const getUserDeptId = (user) => String(user?.department?._id || user?.department || "");
@@ -144,9 +196,10 @@ const getLeaveSummary = async (req, res) => {
   try {
     const year = Number(req.query.year) || new Date().getFullYear();
     const { department, search } = req.query;
-    const canViewAll = isBghOrManagerOrAdmin(req.user);
-    const deptLeader = isDeptLeader(req.user);
-    const actorDeptId = getUserDeptId(req.user);
+    const actor = await resolveActorWithPosition(req.user);
+    const canViewAll = isBghOrManagerOrAdmin(actor);
+    const deptLeader = isDeptLeader(actor);
+    const actorDeptId = getUserDeptId(actor);
 
     const userFilter = { role: { $in: ACTIVE_NON_ADMIN_ROLES } };
     if (canViewAll) {
@@ -254,6 +307,7 @@ const getLeaveSummary = async (req, res) => {
       canManage: isLeaveManagerOrAdmin(req.user),
       canManageQuotas: isLeaveManagerOrAdmin(req.user),
       canViewAll,
+      isAdmin: String(req.user?.role || "").toLowerCase() === "admin",
       isDeptLeader: deptLeader,
       userDepartmentId: actorDeptId,
       currentUserId: String(req.user._id),
@@ -393,9 +447,10 @@ const syncQuotasByLaborLaw = async (req, res) => {
 const getLeaveRequests = async (req, res) => {
   try {
     const { year, department, userId, leaveType, status, search } = req.query;
-    const canViewAll = isBghOrManagerOrAdmin(req.user);
-    const deptLeader = isDeptLeader(req.user);
-    const actorDeptId = getUserDeptId(req.user);
+    const actor = await resolveActorWithPosition(req.user);
+    const canViewAll = isBghOrManagerOrAdmin(actor);
+    const deptLeader = isDeptLeader(actor);
+    const actorDeptId = getUserDeptId(actor);
 
     const query = {};
     if (year) query.year = Number(year);
@@ -433,6 +488,7 @@ const getLeaveRequests = async (req, res) => {
       data: requests,
       total: requests.length,
       canManage: isLeaveManagerOrAdmin(req.user),
+      isAdmin: String(req.user?.role || "").toLowerCase() === "admin",
       isDeptLeader: deptLeader,
       currentUserId: String(req.user._id),
     });
@@ -588,12 +644,13 @@ ${docxText ? `\nNỘI DUNG ĐƠN XIN NGHỈ PHÉP:\n${docxText}` : ""}`;
     if (parsed.employeeName) {
       const targetNorm = normalizeViText(parsed.employeeName);
       const matchFilter = { role: { $in: ACTIVE_NON_ADMIN_ROLES } };
-      if (!isLeaveManagerOrAdmin(req.user)) {
-        const actorDeptId = getUserDeptId(req.user);
-        if (isDeptLeader(req.user) && actorDeptId) {
+      const actor = await resolveActorWithPosition(req.user);
+      if (!isLeaveManagerOrAdmin(actor)) {
+        const actorDeptId = getUserDeptId(actor);
+        if (isDeptLeader(actor) && actorDeptId) {
           matchFilter.department = actorDeptId;
         } else {
-          matchFilter._id = req.user._id;
+          matchFilter._id = actor._id;
         }
       }
       const allUsers = await User.find(matchFilter)
@@ -646,30 +703,48 @@ ${docxText ? `\nNỘI DUNG ĐƠN XIN NGHỈ PHÉP:\n${docxText}` : ""}`;
 };
 
 /**
- * Helper upload file đơn xin nghỉ phép lên Google Drive
+ * Helper upload file đơn xin nghỉ phép lên Google Drive (fallback lưu local nếu Drive lỗi)
  */
 const uploadAttachmentToDrive = async (file, userName) => {
   if (!file || !file.buffer) return null;
-  const auth = await authorize();
-  const drive = google.drive({ version: "v3", auth });
-  const folderId = await getOrCreateMonthFolder(drive);
-
   const safeName = sanitizeFileName(file.originalname || "don_nghi_phep");
-  const driveName = `nghiphep_${sanitizeFileName(userName || "nsg")}_${Date.now()}_${safeName}`;
-  const resUpload = await drive.files.create({
-    requestBody: { name: driveName, parents: [folderId] },
-    media: { mimeType: file.mimetype || "application/octet-stream", body: Readable.from(file.buffer) },
-    fields: "id, name, mimeType, webViewLink",
-    supportsAllDrives: true,
-  });
+  const uniqueName = `nghiphep_${sanitizeFileName(userName || "nsg")}_${Date.now()}_${safeName}`;
 
-  return {
-    fileId: resUpload.data.id,
-    fileName: file.originalname || resUpload.data.name,
-    mimeType: resUpload.data.mimeType || file.mimetype || "",
-    size: file.size || file.buffer.length || 0,
-    fileUrl: resUpload.data.webViewLink || `https://drive.google.com/file/d/${resUpload.data.id}/view`,
-  };
+  try {
+    const auth = await authorize();
+    const drive = google.drive({ version: "v3", auth });
+    const folderId = await getOrCreateMonthFolder(drive);
+
+    const resUpload = await drive.files.create({
+      requestBody: { name: uniqueName, parents: [folderId] },
+      media: { mimeType: file.mimetype || "application/octet-stream", body: Readable.from(file.buffer) },
+      fields: "id, name, mimeType, webViewLink",
+      supportsAllDrives: true,
+    });
+
+    return {
+      fileId: resUpload.data.id,
+      fileName: file.originalname || resUpload.data.name,
+      mimeType: resUpload.data.mimeType || file.mimetype || "",
+      size: file.size || file.buffer.length || 0,
+      fileUrl: resUpload.data.webViewLink || `https://drive.google.com/file/d/${resUpload.data.id}/view`,
+      localPath: "",
+    };
+  } catch (driveErr) {
+    console.warn("Google Drive upload fallback -> local:", driveErr.message);
+    const dir = path.join(__dirname, "../../uploads/leave-forms");
+    fs.mkdirSync(dir, { recursive: true });
+    const localPath = path.join(dir, uniqueName);
+    fs.writeFileSync(localPath, file.buffer);
+    return {
+      fileId: "",
+      fileName: file.originalname || safeName,
+      mimeType: file.mimetype || "application/octet-stream",
+      size: file.size || file.buffer.length || 0,
+      fileUrl: "",
+      localPath,
+    };
+  }
 };
 
 /**
@@ -712,7 +787,8 @@ const createLeaveRequest = async (req, res) => {
       return res.status(404).json({ success: false, message: "Không tìm thấy nhân sự." });
     }
 
-    if (!canManageUserLeaveRequest(req.user, targetUser.department?._id, targetUser._id)) {
+    const actor = await resolveActorWithPosition(req.user);
+    if (!canManageUserLeaveRequest(actor, targetUser.department?._id, targetUser._id)) {
       return res.status(403).json({
         success: false,
         message: "Bạn chỉ có quyền cập nhật đơn nghỉ phép cho bản thân hoặc thành viên thuộc đơn vị mình (đối với Cấp trưởng/Cấp phó).",
@@ -738,7 +814,7 @@ const createLeaveRequest = async (req, res) => {
           : deductAnnualLeave === true || deductAnnualLeave === "true"
         : false;
 
-    let attachmentData = { fileId: "", fileName: "", mimeType: "", size: 0, fileUrl: "" };
+    let attachmentData = { fileId: "", fileName: "", mimeType: "", size: 0, fileUrl: "", localPath: "" };
     if (req.file && req.file.buffer) {
       try {
         const uploaded = await uploadAttachmentToDrive(req.file, targetUser.name);
@@ -812,7 +888,8 @@ const updateLeaveRequest = async (req, res) => {
       return res.status(404).json({ success: false, message: "Không tìm thấy đơn nghỉ phép." });
     }
 
-    if (!canManageUserLeaveRequest(req.user, record.department, record.user)) {
+    const actor = await resolveActorWithPosition(req.user);
+    if (!canManageUserLeaveRequest(actor, record.department, record.user)) {
       return res.status(403).json({
         success: false,
         message: "Bạn không có quyền chỉnh sửa đơn nghỉ phép này.",
@@ -906,7 +983,16 @@ const deleteLeaveRequest = async (req, res) => {
       return res.status(404).json({ success: false, message: "Không tìm thấy đơn nghỉ phép." });
     }
 
-    if (!canManageUserLeaveRequest(req.user, existing.department, existing.user)) {
+    const isAdminUser = String(req.user?.role || "").toLowerCase() === "admin";
+    if (existing.status === "APPROVED" && !isAdminUser) {
+      return res.status(403).json({
+        success: false,
+        message: "Đơn nghỉ phép đã ở trạng thái Đã duyệt không được phép xóa (chỉ tài khoản Admin mới có quyền xóa).",
+      });
+    }
+
+    const actor = await resolveActorWithPosition(req.user);
+    if (!canManageUserLeaveRequest(actor, existing.department, existing.user)) {
       return res.status(403).json({
         success: false,
         message: "Bạn không có quyền xóa đơn nghỉ phép này.",
@@ -934,9 +1020,10 @@ const deleteLeaveRequest = async (req, res) => {
 const exportLeaveExcel = async (req, res) => {
   try {
     const year = Number(req.query.year) || new Date().getFullYear();
-    const canViewAll = isBghOrManagerOrAdmin(req.user);
-    const deptLeader = isDeptLeader(req.user);
-    const actorDeptId = getUserDeptId(req.user);
+    const actor = await resolveActorWithPosition(req.user);
+    const canViewAll = isBghOrManagerOrAdmin(actor);
+    const deptLeader = isDeptLeader(actor);
+    const actorDeptId = getUserDeptId(actor);
 
     const userFilter = { role: { $in: ACTIVE_NON_ADMIN_ROLES } };
     if (canViewAll) {
@@ -1064,6 +1151,58 @@ const exportLeaveExcel = async (req, res) => {
   }
 };
 
+/**
+ * [GET] /api/leave-management/requests/:id/attachment
+ * Xem hoặc tải xuống file đơn nghỉ phép đính kèm (hỗ trợ cả Google Drive & local fallback)
+ */
+const downloadLeaveAttachment = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const isDownload = req.query.download === "1" || req.query.download === "true";
+    const record = await LeaveRequest.findById(id).lean();
+    if (!record) {
+      return res.status(404).json({ success: false, message: "Không tìm thấy đơn nghỉ phép." });
+    }
+
+    const actor = await resolveActorWithPosition(req.user);
+    const canView =
+      isBghOrManagerOrAdmin(actor) ||
+      canManageUserLeaveRequest(actor, record.department, record.user);
+    if (!canView) {
+      return res.status(403).json({ success: false, message: "Bạn không có quyền truy cập tệp này." });
+    }
+
+    const att = record.attachment || {};
+    const fileName = att.fileName || "don_nghi_phep";
+    const mimeType = att.mimeType || "application/octet-stream";
+    const encodedName = encodeURIComponent(fileName);
+    const disposition = isDownload ? "attachment" : "inline";
+
+    if (att.localPath && fs.existsSync(att.localPath)) {
+      res.setHeader("Content-Type", mimeType);
+      res.setHeader("Content-Disposition", `${disposition}; filename*=UTF-8''${encodedName}`);
+      return fs.createReadStream(att.localPath).pipe(res);
+    }
+
+    if (att.fileId) {
+      const auth = await authorize();
+      const drive = google.drive({ version: "v3", auth });
+      const driveRes = await drive.files.get(
+        { fileId: att.fileId, alt: "media", supportsAllDrives: true },
+        { responseType: "stream" }
+      );
+      res.setHeader("Content-Type", mimeType);
+      res.setHeader("Content-Disposition", `${disposition}; filename*=UTF-8''${encodedName}`);
+      return driveRes.data.pipe(res);
+    }
+
+    return res.status(404).json({ success: false, message: "Đơn nghỉ phép này chưa có tệp đính kèm." });
+  } catch (error) {
+    console.error("Lỗi downloadLeaveAttachment:", error);
+    return res.status(500).json({ success: false, message: "Không thể tải tệp đính kèm", error: error.message });
+  }
+};
+
 module.exports = {
   getLeaveSummary,
   upsertLeaveQuota,
@@ -1073,5 +1212,6 @@ module.exports = {
   createLeaveRequest,
   updateLeaveRequest,
   deleteLeaveRequest,
+  downloadLeaveAttachment,
   exportLeaveExcel,
 };
