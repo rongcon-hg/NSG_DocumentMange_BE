@@ -676,23 +676,21 @@ const getTasks = async (req, res) => {
         }
 
         if (req.query.statsOnly === "1") {
-            const agg = await Task.aggregate([
-                { $match: filter },
-                { $group: { _id: "$status", count: { $sum: 1 } } }
+            const baseFilter = Object.keys(filter).length > 0 ? [filter] : [];
+            const withStatus = (s) =>
+                baseFilter.length > 0 ? { $and: [...baseFilter, { status: s }] } : { status: s };
+            const [todo, inProgress, done] = await Promise.all([
+                Task.countDocuments(withStatus("TODO")),
+                Task.countDocuments(withStatus("IN_PROGRESS")),
+                Task.countDocuments(withStatus("DONE")),
             ]);
-            const counts = { TODO: 0, IN_PROGRESS: 0, DONE: 0 };
-            agg.forEach((row) => {
-                if (row._id && counts[row._id] !== undefined) {
-                    counts[row._id] = row.count || 0;
-                }
-            });
             return res.status(200).json({
                 success: true,
                 stats: {
-                    total: counts.TODO + counts.IN_PROGRESS + counts.DONE,
-                    todo: counts.TODO,
-                    inProgress: counts.IN_PROGRESS,
-                    done: counts.DONE,
+                    total: todo + inProgress + done,
+                    todo,
+                    inProgress,
+                    done,
                 },
             });
         }
