@@ -10,6 +10,8 @@ const LeaveRequest = require("../models/leaveRequest.model");
 const User = require("../models/user.model");
 const ChatbotConfig = require("../models/chatbotConfig.model");
 const { authorize, getOrCreateMonthFolder, sanitizeFileName } = require("./uploadfile.Controller");
+const { sendLeaveManagementNotificationEmail } = require("../service/NodeMailer.service/email");
+const zaloOAService = require("../services/zaloOA.service");
 const {
   GEMINI_REQUEST_OPTIONS,
   DEFAULT_GEMINI_MODELS,
@@ -702,6 +704,60 @@ ${docxText ? `\nNỘI DUNG ĐƠN XIN NGHỈ PHÉP:\n${docxText}` : ""}`;
   }
 };
 
+const notifyLeaveStakeholders = async ({
+  action = "CREATED",
+  leaveRequest = {},
+  targetUser = null,
+  actorUser = {},
+  balance = null,
+}) => {
+  try {
+    const managers = await User.find({ role: "manager" })
+      .select("_id name email zaloId zaloNotifications emailNotifications")
+      .lean();
+
+    let resolvedTarget = targetUser;
+    if (resolvedTarget && resolvedTarget._id && !resolvedTarget.zaloId && !resolvedTarget.email) {
+      resolvedTarget = await User.findById(resolvedTarget._id)
+        .select("_id name email department zaloId zaloNotifications emailNotifications")
+        .populate("department", "departmentName")
+        .lean();
+    }
+
+    const recipientMap = new Map();
+    managers.forEach((m) => {
+      if (m?._id) recipientMap.set(String(m._id), m);
+    });
+    if (resolvedTarget?._id) {
+      recipientMap.set(String(resolvedTarget._id), resolvedTarget);
+    }
+    const recipients = Array.from(recipientMap.values());
+    if (recipients.length === 0) return;
+
+    sendLeaveManagementNotificationEmail({
+      recipientUsers: recipients,
+      action,
+      leaveRequest,
+      targetUser: resolvedTarget || {},
+      actorUser,
+      balance,
+    }).catch((err) => console.warn("Lỗi gửi email thông báo nghỉ phép:", err?.message));
+
+    zaloOAService
+      .notifyLeaveManagement({
+        recipientUsers: recipients,
+        action,
+        leaveRequest,
+        targetUser: resolvedTarget || {},
+        actorUser,
+        balance,
+      })
+      .catch((err) => console.warn("Lỗi gửi Zalo thông báo nghỉ phép:", err?.message));
+  } catch (err) {
+    console.warn("Lỗi notifyLeaveStakeholders:", err?.message);
+  }
+};
+
 /**
  * Helper upload file đơn xin nghỉ phép lên Google Drive (fallback lưu local nếu Drive lỗi)
  */
@@ -862,6 +918,15 @@ const createLeaveRequest = async (req, res) => {
 
     const balance = await computeUserLeaveBalance(targetUser._id, targetYear);
 
+    const notifyAction = newRequest.status === "APPROVED" ? "APPROVED" : newRequest.status === "CANCELLED" ? "CANCELLED" : "CREATED";
+    notifyLeaveStakeholders({
+      action: notifyAction,
+      leaveRequest: newRequest.toObject(),
+      targetUser,
+      actorUser: actor,
+      balance,
+    });
+
     return res.status(201).json({
       success: true,
       message: `Đã ghi nhận đơn nghỉ phép (${daysNum} ngày) cho ${targetUser.name}. Phép năm ${targetYear} còn lại: ${balance.remainingDays} ngày.`,
@@ -959,6 +1024,19 @@ const updateLeaveRequest = async (req, res) => {
 
     await record.save();
     const balance = await computeUserLeaveBalance(record.user, record.year);
+
+    const targetUserDoc = await User.findById(record.user)
+      .select("_id name email department zaloId zaloNotifications emailNotifications")
+      .populate("department", "departmentName")
+      .lean();
+    const notifyAction = record.status === "APPROVED" ? "APPROVED" : record.status === "CANCELLED" ? "CANCELLED" : "UPDATED";
+    notifyLeaveStakeholders({
+      action: notifyAction,
+      leaveRequest: record.toObject(),
+      targetUser: targetUserDoc,
+      actorUser: actor,
+      balance,
+    });
 
     return res.status(200).json({
       success: true,

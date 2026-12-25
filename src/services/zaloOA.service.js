@@ -1317,6 +1317,64 @@ class ZaloOAService {
       skipGroup: true,
     });
   }
+
+  /**
+   * Gửi thông báo cá nhân qua Bot Zalo cho luồng Quản lý nghỉ phép (Tạo mới / Duyệt / Cập nhật / Hủy)
+   */
+  async notifyLeaveManagement({
+    recipientUsers = [],
+    action = 'CREATED',
+    leaveRequest = {},
+    targetUser = {},
+    actorUser = {},
+    balance = null,
+  }) {
+    if (!Array.isArray(recipientUsers) || recipientUsers.length === 0) return;
+
+    const headerMap = {
+      CREATED: '📝 [ĐƠN NGHỈ PHÉP MỚI - CHỜ DUYỆT]',
+      APPROVED: '✅ [ĐƠN NGHỈ PHÉP ĐÃ ĐƯỢC DUYỆT]',
+      UPDATED: '🔄 [CẬP NHẬT ĐƠN NGHỈ PHÉP]',
+      CANCELLED: '❌ [ĐƠN NGHỈ PHÉP ĐÃ HỦY]',
+    };
+    const header = headerMap[action] || '📅 [THÔNG BÁO NGHỈ PHÉP]';
+
+    const fmtDate = (d) => {
+      if (!d) return '';
+      const dt = new Date(d);
+      if (Number.isNaN(dt.getTime())) return String(d);
+      return `${String(dt.getDate()).padStart(2, '0')}/${String(dt.getMonth() + 1).padStart(2, '0')}/${dt.getFullYear()}`;
+    };
+
+    const leaveTypeLabels = {
+      ANNUAL_LEAVE: 'Nghỉ phép năm (Trừ phép)',
+      PERSONAL_PAID: 'Nghỉ việc riêng hưởng lương (Điều 115)',
+      UNPAID: 'Nghỉ không hưởng lương',
+      SICK_MATERNITY: 'Nghỉ ốm / Thai sản (BHXH)',
+      OTHER: 'Loại nghỉ khác',
+    };
+
+    const empName = targetUser?.name || leaveRequest?.userName || 'Cán bộ';
+    const deptName = targetUser?.department?.departmentName || leaveRequest?.departmentName || '';
+    const periodText = `${fmtDate(leaveRequest?.startDate)} - ${fmtDate(leaveRequest?.endDate)}`;
+
+    const message =
+      `${header}\n` +
+      `👤 Đương sự: ${empName}${deptName ? ` (${deptName})` : ''}\n` +
+      `🏷️ Loại phép: ${leaveTypeLabels[leaveRequest?.leaveType] || leaveRequest?.leaveType || ''}\n` +
+      `📅 Thời gian: ${periodText} (${leaveRequest?.leaveDays || 0} ngày)\n` +
+      (balance ? `📊 Phép năm ${balance.year} còn lại: ${balance.remainingDays}/${balance.totalEntitledDays} ngày\n` : '') +
+      (leaveRequest?.reason ? `💬 Lý do: ${leaveRequest.reason}\n` : '') +
+      `✍️ Người cập nhật: ${actorUser?.name || 'Hệ thống'}\n` +
+      `🔗 Xem chi tiết: https://qlvb.namsaigon.edu.vn/leave-management`;
+
+    await this.dispatchNotification({
+      recipients: recipientUsers,
+      message,
+      eventType: 'taskAssign',
+      skipGroup: true,
+    });
+  }
 }
 
 module.exports = new ZaloOAService();

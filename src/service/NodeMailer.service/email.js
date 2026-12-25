@@ -2070,6 +2070,117 @@ const sendPhuLuc1BNotificationEmail = async ({
     }
 };
 
+const sendLeaveManagementNotificationEmail = async ({
+    recipientUsers = [],
+    action = "CREATED",
+    leaveRequest = {},
+    targetUser = {},
+    actorUser = {},
+    balance = null,
+}) => {
+    try {
+        if (!Array.isArray(recipientUsers) || recipientUsers.length === 0) return false;
+        const allowedUsers = recipientUsers.filter(
+            (u) => u && u.email && (!u.emailNotifications || u.emailNotifications.enabled !== false)
+        );
+        const toList = Array.from(new Set(allowedUsers.map((u) => u.email.trim()).filter(Boolean)));
+        if (toList.length === 0) return false;
+
+        const { transporter, sender, brandName } = await getTransporterAndSender();
+
+        const statusMap = {
+            APPROVED: { title: "ĐƠN XIN NGHỈ PHÉP ĐÃ ĐƯỢC DUYỆT", badge: "Đã duyệt / Ghi nhận", headerBg: "#047857", badgeColor: "#059669" },
+            CANCELLED: { title: "ĐƠN XIN NGHỈ PHÉP ĐÃ HỦY", badge: "Đã hủy", headerBg: "#b91c1c", badgeColor: "#dc2626" },
+            UPDATED: { title: "CẬP NHẬT THÔNG TIN ĐƠN XIN NGHỈ PHÉP", badge: "Đã cập nhật", headerBg: "#1d4ed8", badgeColor: "#2563eb" },
+            CREATED: { title: "ĐƠN XIN NGHỈ PHÉP MỚI", badge: "Chờ duyệt", headerBg: "#b45309", badgeColor: "#d97706" },
+        };
+        const meta = statusMap[action] || statusMap.UPDATED;
+
+        const fmtDate = (d) => {
+            if (!d) return "";
+            const dt = new Date(d);
+            if (Number.isNaN(dt.getTime())) return String(d);
+            return `${String(dt.getDate()).padStart(2, "0")}/${String(dt.getMonth() + 1).padStart(2, "0")}/${dt.getFullYear()}`;
+        };
+
+        const leaveTypeLabels = {
+            ANNUAL_LEAVE: "Nghỉ phép năm (Trừ phép)",
+            PERSONAL_PAID: "Nghỉ việc riêng hưởng lương (Điều 115)",
+            UNPAID: "Nghỉ không hưởng lương",
+            SICK_MATERNITY: "Nghỉ ốm / Thai sản (BHXH)",
+            OTHER: "Loại nghỉ khác",
+        };
+
+        const empName = targetUser?.name || leaveRequest?.userName || "Cán bộ";
+        const deptName = targetUser?.department?.departmentName || leaveRequest?.departmentName || "";
+        const periodText = `${fmtDate(leaveRequest?.startDate)} - ${fmtDate(leaveRequest?.endDate)}`;
+        const subject = `[${brandName}] ${meta.title}: ${empName} (${leaveRequest?.leaveDays || 0} ngày)`;
+
+        const htmlContent = `
+        <div style="font-family: Arial, sans-serif; max-width: 650px; margin: 0 auto; border: 1px solid #e2e8f0; border-radius: 10px; overflow: hidden; background-color: #ffffff;">
+            <div style="background: ${meta.headerBg}; color: #ffffff; padding: 18px 24px;">
+                <h2 style="margin: 0; font-size: 18px;">📅 ${meta.title}</h2>
+            </div>
+            <div style="padding: 20px 24px; color: #1e293b; font-size: 14px; line-height: 1.6;">
+                <p style="margin-top: 0;">Kính gửi Quý Thầy/Cô và Quản lý nhân sự,</p>
+                <p>Hệ thống xin thông báo trạng thái đơn xin nghỉ phép như sau:</p>
+                <table style="width: 100%; border-collapse: collapse; margin: 14px 0; font-size: 14px;">
+                    <tr>
+                        <td style="padding: 8px 10px; border: 1px solid #e2e8f0; background: #f8fafc; width: 36%; font-weight: bold;">Đương sự</td>
+                        <td style="padding: 8px 10px; border: 1px solid #e2e8f0;"><strong>${empName}</strong>${deptName ? ` (${deptName})` : ""}</td>
+                    </tr>
+                    <tr>
+                        <td style="padding: 8px 10px; border: 1px solid #e2e8f0; background: #f8fafc; font-weight: bold;">Loại nghỉ phép</td>
+                        <td style="padding: 8px 10px; border: 1px solid #e2e8f0;">${leaveTypeLabels[leaveRequest?.leaveType] || leaveRequest?.leaveType || ""}</td>
+                    </tr>
+                    <tr>
+                        <td style="padding: 8px 10px; border: 1px solid #e2e8f0; background: #f8fafc; font-weight: bold;">Thời gian nghỉ</td>
+                        <td style="padding: 8px 10px; border: 1px solid #e2e8f0;">${periodText} (<strong>${leaveRequest?.leaveDays || 0} ngày</strong>)</td>
+                    </tr>
+                    <tr>
+                        <td style="padding: 8px 10px; border: 1px solid #e2e8f0; background: #f8fafc; font-weight: bold;">Trạng thái</td>
+                        <td style="padding: 8px 10px; border: 1px solid #e2e8f0;"><span style="background: ${meta.badgeColor}; color: #fff; padding: 3px 10px; border-radius: 12px; font-size: 12px; font-weight: bold;">${meta.badge}</span></td>
+                    </tr>
+                    ${balance ? `
+                    <tr>
+                        <td style="padding: 8px 10px; border: 1px solid #e2e8f0; background: #f8fafc; font-weight: bold;">Phép năm còn lại (${balance.year})</td>
+                        <td style="padding: 8px 10px; border: 1px solid #e2e8f0;"><strong>${balance.remainingDays} / ${balance.totalEntitledDays} ngày</strong></td>
+                    </tr>` : ""}
+                    ${leaveRequest?.reason ? `
+                    <tr>
+                        <td style="padding: 8px 10px; border: 1px solid #e2e8f0; background: #f8fafc; font-weight: bold;">Lý do</td>
+                        <td style="padding: 8px 10px; border: 1px solid #e2e8f0;">${leaveRequest.reason}</td>
+                    </tr>` : ""}
+                    ${leaveRequest?.handoverNote ? `
+                    <tr>
+                        <td style="padding: 8px 10px; border: 1px solid #e2e8f0; background: #f8fafc; font-weight: bold;">Bàn giao công việc</td>
+                        <td style="padding: 8px 10px; border: 1px solid #e2e8f0;">${leaveRequest.handoverNote}</td>
+                    </tr>` : ""}
+                    <tr>
+                        <td style="padding: 8px 10px; border: 1px solid #e2e8f0; background: #f8fafc; font-weight: bold;">Người cập nhật</td>
+                        <td style="padding: 8px 10px; border: 1px solid #e2e8f0;">${actorUser?.name || "Hệ thống"}</td>
+                    </tr>
+                </table>
+                <div style="margin-top: 18px; text-align: center;">
+                    <a href="https://qlvb.namsaigon.edu.vn/leave-management" style="display: inline-block; background: ${headerBg}; color: #ffffff; text-decoration: none; padding: 10px 22px; border-radius: 6px; font-weight: bold;">Xem chi tiết Quản lý nghỉ phép</a>
+                </div>
+            </div>
+        </div>`;
+
+        await transporter.sendMail({
+            from: sender,
+            to: toList.join(", "),
+            subject,
+            html: applySystemBranding(htmlContent, brandName),
+        });
+        console.log(`[Email] Đã gửi thông báo nghỉ phép (${action}) của "${empName}" tới: ${toList.join(", ")}`);
+        return true;
+    } catch (error) {
+        console.error("Error in sendLeaveManagementNotificationEmail:", error);
+        return false;
+    }
+};
+
 module.exports = {
     sentTempPassword,
     sendRestoreOtpEmail,
@@ -2092,4 +2203,5 @@ module.exports = {
     sendVehicleDispatchedEmail,
     sendLegalBasisStatusEmail,
     sendPhuLuc1BNotificationEmail,
+    sendLeaveManagementNotificationEmail,
 };
