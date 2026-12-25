@@ -130,20 +130,15 @@ function populateTaskFields(query) {
         .populate("assigneeStatuses.user", "name email avatar");
 }
 
-// Helper nhẹ hơn cho danh sách Task (/tasks): giảm payload avatar/emailNotifications và dùng .lean()
+// Helper nhẹ hơn cho danh sách Task (/tasks): giảm số phép populate và dùng .lean()
 function populateTaskListFields(query) {
     return query
         .populate("assignees", "name email")
         .populate("collaborators", "name email")
         .populate("createdBy", "name email")
-        .populate("history.user", "name")
-        .populate("evaluation.evaluatedBy", "name")
         .populate("relatedDocument", "docCode docNum shortDescription title docVariant sentBy")
         .populate("subtasks.assignee", "name email")
         .populate("subtasks.assignees", "name email")
-        .populate("subtasks.assigneeStatuses.user", "name")
-        .populate("subtasks.createdBy", "name")
-        .populate("assigneeStatuses.user", "name")
         .lean();
 }
 
@@ -710,6 +705,22 @@ const getTasks = async (req, res) => {
                     done,
                 },
             });
+        }
+
+        // Lọc theo trạng thái (nếu FE truyền status hoặc excludeDone=1 để bỏ qua các công việc đã hoàn thành cũ)
+        const extraStatusConditions = [];
+        if (req.query.status && ["TODO", "IN_PROGRESS", "DONE"].includes(String(req.query.status))) {
+            extraStatusConditions.push({ status: String(req.query.status) });
+        } else if (req.query.excludeDone === "1") {
+            extraStatusConditions.push({ status: { $ne: "DONE" } });
+        }
+
+        if (extraStatusConditions.length > 0) {
+            if (Object.keys(filter).length > 0) {
+                filter = { $and: [filter, ...extraStatusConditions] };
+            } else {
+                filter = extraStatusConditions[0];
+            }
         }
 
         const tasks = await populateTaskListFields(Task.find(filter))
